@@ -396,6 +396,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE TABLE IF NOT EXISTS sync_outbox (
   local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
   op_id TEXT NOT NULL UNIQUE,
+  business_id TEXT NOT NULL DEFAULT '',
   entity_type TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   op_type TEXT NOT NULL CHECK (op_type IN ('CREATE', 'UPDATE_MASTER', 'VOID', 'DELETE_MASTER')),
@@ -408,7 +409,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
   created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox(status, local_seq);
+CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox(business_id, status, next_retry_at, local_seq);
 
 CREATE TABLE IF NOT EXISTS sync_state (
   key TEXT PRIMARY KEY,

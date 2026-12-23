@@ -20,6 +20,7 @@ import {
   getActiveStockOpening,
   getCurrentStock,
   getCurrentUserBusinessRole,
+  getPendingOutboxCount,
   listAuditLogs,
   listStockMovements,
   setStockOpening,
@@ -88,6 +89,8 @@ export function StockMoreScreen() {
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetting, setResetting] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<string | null>(null);
+  const [signOutConfirmVisible, setSignOutConfirmVisible] = useState(false);
+  const [pendingBeforeSignOut, setPendingBeforeSignOut] = useState(0);
 
   useEffect(() => {
     if (!db || !actor) return;
@@ -308,9 +311,31 @@ export function StockMoreScreen() {
       </Card>
 
       <MonoButton
+        testID="sign-out-btn"
         label={t.auth.signOutThisDevice}
         variant="secondary"
-        onPress={() => void signOut()}
+        onPress={() => {
+          void (async () => {
+            const pending = db && actor ? await getPendingOutboxCount(db, actor.businessId) : 0;
+            if (pending > 0) {
+              setPendingBeforeSignOut(pending);
+              setSignOutConfirmVisible(true);
+            } else {
+              await signOut();
+            }
+          })();
+        }}
+      />
+
+      <ConfirmSheet
+        visible={signOutConfirmVisible}
+        title={t.auth.signOutWarningTitle}
+        message={`${t.auth.signOutUnsyncedWarning} (${pendingBeforeSignOut})`}
+        onCancel={() => setSignOutConfirmVisible(false)}
+        onConfirm={() => {
+          setSignOutConfirmVisible(false);
+          void signOut();
+        }}
       />
 
       <Modal visible={resetVisible} transparent animationType="slide">

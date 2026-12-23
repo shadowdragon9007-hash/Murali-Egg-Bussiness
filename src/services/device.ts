@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { getSupabaseClient } from '@/lib/supabase';
 
 const DEVICE_ID_STORAGE_KEY = 'egg_manager_device_id';
-let fallbackDeviceId: string | null = null;
+const fallbackDeviceIds = new Map<string, string>();
 
 export type DevicePlatform = 'ios' | 'android' | 'other';
 
@@ -28,23 +28,30 @@ export function getCurrentPlatform(): DevicePlatform {
 }
 
 /**
- * Returns a persistent UUID v4 identifying this physical phone installation.
+ * Returns a persistent UUID v4 identifying this physical phone installation
+ * scoped strictly to the given user account so switching accounts never reuses
+ * another user's device_id.
  */
-export async function getOrCreateDeviceId(): Promise<string> {
+export async function getOrCreateDeviceId(userId?: string): Promise<string> {
+  const storageKey = userId ? `${DEVICE_ID_STORAGE_KEY}_${userId}` : DEVICE_ID_STORAGE_KEY;
+
   if (Platform.OS === 'web') {
-    if (!fallbackDeviceId) {
-      fallbackDeviceId = Crypto.randomUUID();
+    const existingWeb = fallbackDeviceIds.get(storageKey);
+    if (existingWeb) {
+      return existingWeb;
     }
-    return fallbackDeviceId;
+    const createdWeb = Crypto.randomUUID();
+    fallbackDeviceIds.set(storageKey, createdWeb);
+    return createdWeb;
   }
 
-  const existing = await SecureStore.getItemAsync(DEVICE_ID_STORAGE_KEY);
+  const existing = await SecureStore.getItemAsync(storageKey);
   if (existing) {
     return existing;
   }
 
   const created = Crypto.randomUUID();
-  await SecureStore.setItemAsync(DEVICE_ID_STORAGE_KEY, created);
+  await SecureStore.setItemAsync(storageKey, created);
   return created;
 }
 

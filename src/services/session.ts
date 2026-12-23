@@ -1,6 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSyncStateValue, setSyncStateValue, type SqliteDriver } from '@/db';
-import { upsertLocalWorkspaceContext, type ActorContext } from '@/repositories';
+import {
+  clearAllLocalBusinessData,
+  upsertLocalWorkspaceContext,
+  type ActorContext,
+} from '@/repositories';
+import { getOrCreateDeviceId } from './device';
 
 export interface RestoredSessionState {
   readonly authenticated: boolean;
@@ -17,7 +22,7 @@ export interface RestoredSessionState {
 export async function restoreAppSession(params: {
   readonly db: SqliteDriver;
   readonly supabase: SupabaseClient;
-  readonly deviceId: string;
+  readonly deviceId?: string;
   readonly deviceName: string;
   readonly platform: 'ios' | 'android' | 'other';
   readonly appVersion?: string;
@@ -35,57 +40,78 @@ export async function restoreAppSession(params: {
   }
 
   const user = sessionData.session.user;
-  const cachedBusinessId = await getSyncStateValue(params.db, 'active_business_id');
+  const effectiveDeviceId = params.deviceId ?? (await getOrCreateDeviceId(user.id));
+  const cachedUserId = await getSyncStateValue(params.db, 'active_user_id');
+  let cachedBusinessId = await getSyncStateValue(params.db, 'active_business_id');
+
+  // Strict account-switch isolation: never reuse previous user's local SQLite cache
+  if (cachedBusinessId) {
+    let belongsToCurrentUser = cachedUserId === user.id;
+    if (!belongsToCurrentUser && !cachedUserId) {
+      const localMember = await params.db.getFirstAsync<{ user_id: string }>(
+        `SELECT user_id FROM business_members WHERE business_id = ? AND user_id = ? LIMIT 1;`,
+        [cachedBusinessId, user.id],
+      );
+      belongsToCurrentUser = Boolean(localMember);
+    }
+    if (!belongsToCurrentUser) {
+      await clearAllLocalBusinessData(params.db);
+      cachedBusinessId = null;
+    }
+  }
+
   const cachedRevoked = (await getSyncStateValue(params.db, 'device_revoked')) === '1';
 
-  // Persist current device_id in sync_state
-  await setSyncStateValue(params.db, 'device_id', params.deviceId);
+  // Persist current account-scoped device_id & active_user_id in sync_state
+  await setSyncStateValue(params.db, 'device_id', effectiveDeviceId);
+  await setSyncStateValue(params.db, 'active_user_id', user.id);
 
   if (!cachedBusinessId) {
-    // User is signed in, but hasn't selected/created a business workspace yet
-    const { data: memberships, error: memErr } = await params.supabase
-      .from('business_members')
-      .select(
-        'id, business_id, role, display_name, businesses!inner(id, name, name_ta, eggs_per_plate, currency_code, timezone, created_at)',
-      )
-      .eq('user_id', user.id)
-      .eq('is_active', true)
-      .limit(1);
+    // Automatically provision or fetch this user's dedicated 1:1 business & register their device
+    const { data: bizPayload, error: ensureErr } = await params.supabase.rpc(
+      'ensure_personal_business',
+      {
+        p_device_id: effectiveDeviceId,
+        p_device_name: params.deviceName,
+        p_platform: params.platform,
+        p_app_version: params.appVersion ?? null,
+      },
+    );
 
-    if (memErr || !memberships || memberships.length === 0) {
+    if (ensureErr || !bizPayload) {
+      const msg = ensureErr?.message ?? 'Failed to provision personal business';
+      const lower = msg.toLowerCase();
+      const isRevoked = lower.includes('revoked') || lower.includes('unregistered');
       return {
         authenticated: true,
         actor: null,
-        deviceRevoked: false,
+        deviceRevoked: isRevoked,
         offlineReady: false,
-        errorMessage: memErr?.message ?? null,
+        errorMessage: msg,
       };
     }
 
-    const first = memberships[0] as Record<string, unknown>;
-    const biz = (
-      Array.isArray(first.businesses) ? first.businesses[0] : first.businesses
-    ) as Record<string, unknown>;
-    const businessId = String(first.business_id);
+    const p = bizPayload as Record<string, unknown>;
+    const businessId = String(p.business_id);
 
     await upsertLocalWorkspaceContext(params.db, {
       business: {
         id: businessId,
-        name: String(biz.name),
-        name_ta: (biz.name_ta as string | null) ?? null,
-        eggs_per_plate: Number(biz.eggs_per_plate ?? 30),
-        currency_code: String(biz.currency_code ?? 'INR'),
-        timezone: String(biz.timezone ?? 'Asia/Kolkata'),
-        created_at: String(biz.created_at),
+        name: String(p.business_name),
+        name_ta: (p.business_name_ta as string | null) ?? null,
+        eggs_per_plate: Number(p.eggs_per_plate ?? 30),
+        currency_code: String(p.currency_code ?? 'INR'),
+        timezone: String(p.timezone ?? 'Asia/Kolkata'),
+        created_at: String(p.created_at ?? new Date().toISOString()),
       },
       member: {
-        id: String(first.id),
+        id: String(p.member_id),
         user_id: user.id,
-        role: first.role as 'owner' | 'staff',
-        display_name: String(first.display_name),
+        role: 'owner',
+        display_name: String(p.display_name ?? 'Owner'),
       },
       device: {
-        id: params.deviceId,
+        id: effectiveDeviceId,
         device_name: params.deviceName,
         platform: params.platform,
         app_version: params.appVersion ?? null,
@@ -93,42 +119,26 @@ export async function restoreAppSession(params: {
     });
 
     await setSyncStateValue(params.db, 'active_business_id', businessId);
+    await setSyncStateValue(params.db, 'active_user_id', user.id);
     await setSyncStateValue(params.db, 'device_revoked', '0');
-
-    const { error: regErr } = await params.supabase.rpc('register_device', {
-      p_business_id: businessId,
-      p_device_id: params.deviceId,
-      p_device_name: params.deviceName,
-      p_platform: params.platform,
-      p_app_version: params.appVersion ?? null,
-    });
-
-    const isRevoked = Boolean(
-      regErr &&
-      (regErr.message.toLowerCase().includes('revoked') ||
-        regErr.message.toLowerCase().includes('unregistered')),
-    );
-    if (isRevoked) {
-      await setSyncStateValue(params.db, 'device_revoked', '1');
-    }
 
     return {
       authenticated: true,
-      actor: { businessId, userId: user.id, deviceId: params.deviceId },
-      deviceRevoked: isRevoked,
+      actor: { businessId, userId: user.id, deviceId: effectiveDeviceId },
+      deviceRevoked: false,
       offlineReady: true,
-      errorMessage: regErr?.message ?? null,
+      errorMessage: null,
     };
   }
 
-  // Cached workspace exists: try online device refresh, but gracefully fall back offline
+  // Cached workspace exists for THIS user: try online device refresh, gracefully fall back offline
   let deviceRevoked = cachedRevoked;
   let errorMessage: string | null = null;
 
   try {
     const { error: regErr } = await params.supabase.rpc('register_device', {
       p_business_id: cachedBusinessId,
-      p_device_id: params.deviceId,
+      p_device_id: effectiveDeviceId,
       p_device_name: params.deviceName,
       p_platform: params.platform,
       p_app_version: params.appVersion ?? null,
@@ -155,7 +165,7 @@ export async function restoreAppSession(params: {
     actor: {
       businessId: cachedBusinessId,
       userId: user.id,
-      deviceId: params.deviceId,
+      deviceId: effectiveDeviceId,
     },
     deviceRevoked,
     offlineReady: true,

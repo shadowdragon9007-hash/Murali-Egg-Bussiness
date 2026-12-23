@@ -90,11 +90,6 @@ export function WorkspaceSetupScreen() {
           onPress={() => void handleCreate()}
         />
         <MonoButton
-          label={t.auth.checkInviteButton}
-          variant="secondary"
-          onPress={() => void refreshSession()}
-        />
-        <MonoButton
           label={t.auth.signOutThisDevice}
           variant="ghost"
           onPress={() => void signOut()}

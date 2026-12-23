@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import {
+  removeSyncStateValue,
   setSyncStateValue,
   type SqlBindValue,
   type SqliteDriver,
@@ -85,6 +86,7 @@ function normalizePhone(phone?: string | null): string | null {
 async function enqueueOutbox(
   db: SqliteDriver,
   params: {
+    readonly businessId: string;
     readonly entityType: SyncOutboxEntityType;
     readonly entityId: string;
     readonly opType: SyncOutboxOpType;
@@ -94,10 +96,11 @@ async function enqueueOutbox(
 ): Promise<string> {
   const opId = Crypto.randomUUID();
   await db.runAsync(
-    `INSERT INTO sync_outbox (op_id, entity_type, entity_id, op_type, payload_json, status, created_at)
-     VALUES (?, ?, ?, ?, ?, 'PENDING', ?);`,
+    `INSERT INTO sync_outbox (op_id, business_id, entity_type, entity_id, op_type, payload_json, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?);`,
     [
       opId,
+      params.businessId,
       params.entityType,
       params.entityId,
       params.opType,
@@ -246,6 +249,7 @@ export async function createCustomer(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer',
       entityId: id,
       opType: 'CREATE',
@@ -303,6 +307,7 @@ export async function setCustomerOpeningBalance(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer_opening_balance',
       entityId: id,
       opType: 'CREATE',
@@ -367,6 +372,7 @@ export async function createTrader(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'trader',
       entityId: id,
       opType: 'CREATE',
@@ -423,6 +429,7 @@ export async function setTraderOpeningBalance(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'trader_opening_balance',
       entityId: id,
       opType: 'CREATE',
@@ -484,6 +491,7 @@ export async function setStockOpening(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'stock_opening',
       entityId: id,
       opType: 'CREATE',
@@ -556,6 +564,7 @@ export async function createStockAdjustment(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'stock_adjustment',
       entityId: id,
       opType: 'CREATE',
@@ -643,6 +652,7 @@ export async function createPurchase(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'purchase',
       entityId: id,
       opType: 'CREATE',
@@ -710,6 +720,7 @@ export async function createTraderPayment(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'trader_payment',
       entityId: id,
       opType: 'CREATE',
@@ -815,6 +826,7 @@ export async function createSale(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'sale',
       entityId: id,
       opType: 'CREATE',
@@ -888,6 +900,7 @@ export async function createCustomerPayment(
     );
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer_payment',
       entityId: id,
       opType: 'CREATE',
@@ -970,6 +983,7 @@ export async function voidFinancialRecord(
     }
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: params.entityType,
       entityId: params.entityId,
       opType: 'VOID',
@@ -985,15 +999,22 @@ export async function voidFinancialRecord(
 // Local Derived Queries & Provisional Previews
 // ============================================================================
 
-export async function getPendingOutboxCount(db: SqliteDriver): Promise<number> {
+export async function getPendingOutboxCount(db: SqliteDriver, businessId: string): Promise<number> {
   const row = await db.getFirstAsync<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM sync_outbox;`,
+    `SELECT COUNT(*) AS count FROM sync_outbox WHERE business_id = ?;`,
+    [businessId],
   );
   return row ? Number(row.count) : 0;
 }
 
-export async function listOutboxOperations(db: SqliteDriver): Promise<SyncOutboxRow[]> {
-  return db.getAllAsync<SyncOutboxRow>(`SELECT * FROM sync_outbox ORDER BY local_seq ASC;`);
+export async function listOutboxOperations(
+  db: SqliteDriver,
+  businessId: string,
+): Promise<SyncOutboxRow[]> {
+  return db.getAllAsync<SyncOutboxRow>(
+    `SELECT * FROM sync_outbox WHERE business_id = ? ORDER BY local_seq ASC;`,
+    [businessId],
+  );
 }
 
 export async function getCurrentStock(
@@ -1005,7 +1026,7 @@ export async function getCurrentStock(
       `SELECT remaining_eggs FROM v_current_stock WHERE business_id = ?;`,
       [businessId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
 
   const remainingEggs = stockRow ? Number(stockRow.remaining_eggs) : 0;
@@ -1045,7 +1066,7 @@ export async function getCustomerBalances(
        ORDER BY v.pending_amount_paise DESC, v.name ASC;`,
       [businessId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
   return { rows, isProvisional: pendingOutboxCount > 0 };
 }
@@ -1059,7 +1080,7 @@ export async function getTraderBalances(
       `SELECT * FROM v_trader_balances WHERE business_id = ? ORDER BY pending_payable_paise DESC, name ASC;`,
       [businessId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
   return { rows, isProvisional: pendingOutboxCount > 0 };
 }
@@ -1075,7 +1096,7 @@ export async function previewCustomerPaymentProvisional(
       `SELECT net_balance_paise FROM v_customer_balances WHERE business_id = ? AND customer_id = ?;`,
       [businessId, customerId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
 
   const currentNet = row ? Number(row.net_balance_paise) : 0;
@@ -1097,7 +1118,7 @@ export async function previewTraderPaymentProvisional(
       `SELECT net_balance_paise FROM v_trader_balances WHERE business_id = ? AND trader_id = ?;`,
       [businessId, traderId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
 
   const currentNet = row ? Number(row.net_balance_paise) : 0;
@@ -1278,6 +1299,7 @@ export async function updateCustomer(
     if (res.changes === 0) throw new Error('Customer not found');
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer',
       entityId: input.customerId,
       opType: 'UPDATE_MASTER',
@@ -1312,6 +1334,7 @@ async function setCustomerActiveStatus(
     if (res.changes === 0) throw new Error('Customer not found');
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer',
       entityId: customerId,
       opType: 'UPDATE_MASTER',
@@ -1397,6 +1420,7 @@ export async function deleteCustomerIfUnused(
     if (res.changes === 0) throw new Error('Customer not found');
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'customer',
       entityId: customerId,
       opType: 'DELETE_MASTER',
@@ -1449,6 +1473,39 @@ export async function resetLocalBusinessTestData(
   });
 }
 
+/**
+ * Completely clears all cached business, operational, and sync-cursor data from local SQLite
+ * when signing out or switching accounts so the next account never sees the previous account's data.
+ * Preserves `schema_version` and UI language preferences.
+ */
+export async function clearAllLocalBusinessData(db: SqliteDriver): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`DELETE FROM audit_logs;`);
+    await db.runAsync(`DELETE FROM customer_payments;`);
+    await db.runAsync(`DELETE FROM sales;`);
+    await db.runAsync(`DELETE FROM trader_payments;`);
+    await db.runAsync(`DELETE FROM purchases;`);
+    await db.runAsync(`DELETE FROM stock_adjustments;`);
+    await db.runAsync(`DELETE FROM stock_openings;`);
+    await db.runAsync(`DELETE FROM customer_opening_balances;`);
+    await db.runAsync(`DELETE FROM trader_opening_balances;`);
+    await db.runAsync(`DELETE FROM customers;`);
+    await db.runAsync(`DELETE FROM traders;`);
+    await db.runAsync(`DELETE FROM devices;`);
+    await db.runAsync(`DELETE FROM business_members;`);
+    await db.runAsync(`DELETE FROM businesses;`);
+    await db.runAsync(`DELETE FROM sync_outbox;`);
+
+    await removeSyncStateValue(db, 'active_business_id');
+    await removeSyncStateValue(db, 'active_user_id');
+    await removeSyncStateValue(db, 'device_id');
+    await removeSyncStateValue(db, 'device_revoked');
+    await removeSyncStateValue(db, 'last_server_seq');
+    await removeSyncStateValue(db, 'last_synced_at');
+    await removeSyncStateValue(db, 'reset_epoch');
+  });
+}
+
 export async function updateTrader(
   db: SqliteDriver,
   actor: ActorContext,
@@ -1491,6 +1548,7 @@ export async function updateTrader(
     if (res.changes === 0) throw new Error('Trader not found');
 
     await enqueueOutbox(db, {
+      businessId: actor.businessId,
       entityType: 'trader',
       entityId: input.traderId,
       opType: 'UPDATE_MASTER',
@@ -1564,7 +1622,7 @@ export async function getCustomerDetail(
        ORDER BY occurred_at DESC LIMIT 50;`,
       [businessId, customerId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
 
   return {
@@ -1620,7 +1678,7 @@ export async function getTraderDetail(
        ORDER BY occurred_at DESC LIMIT 50;`,
       [businessId, traderId],
     ),
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
   ]);
 
   return {
@@ -1802,13 +1860,16 @@ export interface TraderPendingReportData {
   readonly lastSyncedAt: string | null;
 }
 
-async function getSyncFreshnessMeta(db: SqliteDriver): Promise<{
+async function getSyncFreshnessMeta(
+  db: SqliteDriver,
+  businessId: string,
+): Promise<{
   readonly isProvisional: boolean;
   readonly pendingOutboxCount: number;
   readonly lastSyncedAt: string | null;
 }> {
   const [pendingOutboxCount, lastSyncedRow] = await Promise.all([
-    getPendingOutboxCount(db),
+    getPendingOutboxCount(db, businessId),
     db.getFirstAsync<{ value: string }>(
       `SELECT value FROM sync_state WHERE key = 'last_synced_at';`,
     ),
@@ -1846,7 +1907,7 @@ export async function getDailySalesReportData(
       [businessId, istDate],
     ),
     getCurrentStock(db, businessId),
-    getSyncFreshnessMeta(db),
+    getSyncFreshnessMeta(db, businessId),
   ]);
 
   let totalEggsSold = 0;
@@ -1888,7 +1949,7 @@ export async function getCustomerPendingReportData(
        ORDER BY pending_amount_paise DESC, advance_credit_paise DESC, name ASC;`,
       [businessId],
     ),
-    getSyncFreshnessMeta(db),
+    getSyncFreshnessMeta(db, businessId),
   ]);
 
   let totalPendingPaise = 0;
@@ -1918,7 +1979,7 @@ export async function getTraderPendingReportData(
        ORDER BY pending_payable_paise DESC, advance_paid_paise DESC, name ASC;`,
       [businessId],
     ),
-    getSyncFreshnessMeta(db),
+    getSyncFreshnessMeta(db, businessId),
   ]);
 
   let totalPayablePaise = 0;

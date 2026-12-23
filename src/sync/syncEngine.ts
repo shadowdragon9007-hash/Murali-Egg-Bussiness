@@ -49,6 +49,8 @@ function boolToInt(val: unknown): number {
 
 async function applyPulledChanges(
   db: SqliteDriver,
+  businessId: string,
+  initialActiveBusinessId: string | null,
   payload: Record<string, unknown>,
   pendingEntityIds: ReadonlySet<string>,
 ): Promise<number> {
@@ -69,7 +71,23 @@ async function applyPulledChanges(
   const customerPayments = (payload.customer_payments ?? []) as Record<string, unknown>[];
   const auditLogs = (payload.audit_logs ?? []) as Record<string, unknown>[];
 
+  let abortedDueToSessionChange = false;
+
   await db.withTransactionAsync(async () => {
+    const currentActiveBusinessId = await getSyncStateValue(db, 'active_business_id');
+    const localBizExists = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM businesses WHERE id = ? LIMIT 1;`,
+      [businessId],
+    );
+    if (
+      !localBizExists ||
+      (currentActiveBusinessId !== null && currentActiveBusinessId !== businessId) ||
+      (initialActiveBusinessId !== null && currentActiveBusinessId === null)
+    ) {
+      abortedDueToSessionChange = true;
+      return;
+    }
+
     for (const b of businesses) {
       await db.runAsync(
         `INSERT INTO businesses (id, name, name_ta, eggs_per_plate, currency_code, timezone, created_at)
@@ -513,7 +531,7 @@ async function applyPulledChanges(
     await setSyncStateValue(db, 'last_synced_at', new Date().toISOString());
   });
 
-  return latestSeq;
+  return abortedDueToSessionChange ? 0 : latestSeq;
 }
 
 function voidableParams(row: Record<string, unknown>, baseParams: SqlBindValue[]): SqlBindValue[] {
@@ -558,18 +576,24 @@ export class SyncEngine {
   }): Promise<SyncRunResult> {
     let pushedCount = 0;
     let forceFullPullAfterReset = false;
+    const initialActiveBusinessId = await getSyncStateValue(this.db, 'active_business_id');
     const localResetEpoch =
       Number.parseInt((await getSyncStateValue(this.db, 'reset_epoch')) ?? '0', 10) || 0;
 
     // Reset any stale IN_FLIGHT rows left behind by a mid-sync crash/app close
-    await this.db.runAsync(`UPDATE sync_outbox SET status = 'PENDING' WHERE status = 'IN_FLIGHT';`);
+    await this.db.runAsync(
+      `UPDATE sync_outbox SET status = 'PENDING' WHERE business_id = ? AND status = 'IN_FLIGHT';`,
+      [params.businessId],
+    );
 
     const nowIso = new Date().toISOString();
     const dueOps = await this.db.getAllAsync<SyncOutboxRow>(
       params.forceRetryDue
-        ? `SELECT * FROM sync_outbox WHERE status IN ('PENDING', 'FAILED_RETRYABLE', 'BLOCKED_REVOKED') ORDER BY local_seq ASC LIMIT ?;`
-        : `SELECT * FROM sync_outbox WHERE status IN ('PENDING', 'FAILED_RETRYABLE') AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY local_seq ASC LIMIT ?;`,
-      params.forceRetryDue ? [MAX_BATCH_SIZE] : [nowIso, MAX_BATCH_SIZE],
+        ? `SELECT * FROM sync_outbox WHERE business_id = ? AND status IN ('PENDING', 'FAILED_RETRYABLE', 'BLOCKED_REVOKED') ORDER BY local_seq ASC LIMIT ?;`
+        : `SELECT * FROM sync_outbox WHERE business_id = ? AND status IN ('PENDING', 'FAILED_RETRYABLE') AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY local_seq ASC LIMIT ?;`,
+      params.forceRetryDue
+        ? [params.businessId, MAX_BATCH_SIZE]
+        : [params.businessId, nowIso, MAX_BATCH_SIZE],
     );
 
     // 1. Ordered FIFO Push
@@ -578,8 +602,8 @@ export class SyncEngine {
       const placeholders = opIds.map(() => '?').join(',');
 
       await this.db.runAsync(
-        `UPDATE sync_outbox SET status = 'IN_FLIGHT' WHERE op_id IN (${placeholders});`,
-        opIds,
+        `UPDATE sync_outbox SET status = 'IN_FLIGHT' WHERE business_id = ? AND op_id IN (${placeholders});`,
+        [params.businessId, ...opIds],
       );
 
       const rpcPayload = dueOps.map((row) => ({
@@ -612,8 +636,8 @@ export class SyncEngine {
                 `UPDATE sync_outbox
                  SET status = 'BLOCKED_REVOKED',
                      last_error = ?
-                 WHERE op_id IN (${placeholders});`,
-                [message, ...opIds],
+                 WHERE business_id = ? AND op_id IN (${placeholders});`,
+                [message, params.businessId, ...opIds],
               );
             });
           } else {
@@ -630,14 +654,14 @@ export class SyncEngine {
                        retry_count = ?,
                        next_retry_at = ?,
                        last_error = ?
-                   WHERE op_id = ?;`,
-                  [nextRetryCount, nextRetryAt, message, op.op_id],
+                   WHERE business_id = ? AND op_id = ?;`,
+                  [nextRetryCount, nextRetryAt, message, params.businessId, op.op_id],
                 );
               }
             });
           }
 
-          const remaining = await this.countOutbox();
+          const remaining = await this.countOutbox(params.businessId);
           return {
             status: revoked ? 'DEVICE_REVOKED' : 'ERROR_RETRYABLE',
             pushedCount: 0,
@@ -659,13 +683,22 @@ export class SyncEngine {
         if (confirmedOpIds.length > 0) {
           const delPlaceholders = confirmedOpIds.map(() => '?').join(',');
           await this.db.runAsync(
-            `DELETE FROM sync_outbox WHERE op_id IN (${delPlaceholders});`,
-            confirmedOpIds,
+            `DELETE FROM sync_outbox WHERE business_id = ? AND op_id IN (${delPlaceholders});`,
+            [params.businessId, ...confirmedOpIds],
           );
           pushedCount = confirmedOpIds.length;
         }
 
-        await setSyncStateValue(this.db, 'device_revoked', '0');
+        const stillActiveBiz = await getSyncStateValue(this.db, 'active_business_id');
+        if (!stillActiveBiz || stillActiveBiz === params.businessId) {
+          const localBizExists = await this.db.getFirstAsync<{ id: string }>(
+            `SELECT id FROM businesses WHERE id = ? LIMIT 1;`,
+            [params.businessId],
+          );
+          if (localBizExists) {
+            await setSyncStateValue(this.db, 'device_revoked', '0');
+          }
+        }
       }
     }
 
@@ -689,7 +722,7 @@ export class SyncEngine {
         status: revoked ? 'DEVICE_REVOKED' : 'ERROR_RETRYABLE',
         pushedCount,
         pulledSeq: effectiveAfterSeq,
-        remainingOutboxCount: await this.countOutbox(),
+        remainingOutboxCount: await this.countOutbox(params.businessId),
         lastSyncedAt: await getSyncStateValue(this.db, 'last_synced_at'),
         errorMessage: message,
       };
@@ -715,16 +748,19 @@ export class SyncEngine {
 
     // Protect any remaining unsynced local entity IDs from being overwritten during pull
     const remainingRows = await this.db.getAllAsync<{ entity_id: string }>(
-      `SELECT DISTINCT entity_id FROM sync_outbox;`,
+      `SELECT DISTINCT entity_id FROM sync_outbox WHERE business_id = ?;`,
+      [params.businessId],
     );
     const pendingEntityIds = new Set(remainingRows.map((r) => r.entity_id));
 
     const newSeq = await applyPulledChanges(
       this.db,
+      params.businessId,
+      initialActiveBusinessId,
       (pullData ?? {}) as Record<string, unknown>,
       pendingEntityIds,
     );
-    const remainingOutboxCount = await this.countOutbox();
+    const remainingOutboxCount = await this.countOutbox(params.businessId);
 
     return {
       status: remainingOutboxCount > 0 ? 'OFFLINE_PENDING' : 'SYNCED',
@@ -736,9 +772,10 @@ export class SyncEngine {
     };
   }
 
-  private async countOutbox(): Promise<number> {
+  private async countOutbox(businessId: string): Promise<number> {
     const row = await this.db.getFirstAsync<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM sync_outbox;`,
+      `SELECT COUNT(*) AS count FROM sync_outbox WHERE business_id = ?;`,
+      [businessId],
     );
     return row ? Number(row.count) : 0;
   }

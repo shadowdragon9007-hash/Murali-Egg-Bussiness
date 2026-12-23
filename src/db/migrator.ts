@@ -1,7 +1,7 @@
 import { SQLITE_MIGRATION_001, SQLITE_PRAGMAS } from './schema';
 import type { SqliteDriver } from './types';
 
-const CURRENT_SCHEMA_VERSION = 2;
+const CURRENT_SCHEMA_VERSION = 3;
 
 /**
  * Applies SQLite safety PRAGMAs (`foreign_keys = ON`, `WAL`, `busy_timeout`)
@@ -29,35 +29,83 @@ export async function initializeLocalDatabase(db: SqliteDriver): Promise<void> {
         [String(CURRENT_SCHEMA_VERSION)],
       );
     });
-  } else if (currentVersion < 2) {
-    await db.withTransactionAsync(async () => {
-      await db.execAsync(`
-        CREATE TABLE IF NOT EXISTS sync_outbox_v2 (
-          local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          op_id TEXT NOT NULL UNIQUE,
-          entity_type TEXT NOT NULL,
-          entity_id TEXT NOT NULL,
-          op_type TEXT NOT NULL CHECK (op_type IN ('CREATE', 'UPDATE_MASTER', 'VOID', 'DELETE_MASTER')),
-          payload_json TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'PENDING'
-            CHECK (status IN ('PENDING', 'IN_FLIGHT', 'FAILED_RETRYABLE', 'BLOCKED_REVOKED', 'DEAD_LETTER')),
-          retry_count INTEGER NOT NULL DEFAULT 0,
-          next_retry_at TEXT NULL,
-          last_error TEXT NULL,
-          created_at TEXT NOT NULL
+  } else {
+    if (currentVersion < 2) {
+      await db.withTransactionAsync(async () => {
+        await db.execAsync(`
+          CREATE TABLE IF NOT EXISTS sync_outbox_v2 (
+            local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL UNIQUE,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            op_type TEXT NOT NULL CHECK (op_type IN ('CREATE', 'UPDATE_MASTER', 'VOID', 'DELETE_MASTER')),
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+              CHECK (status IN ('PENDING', 'IN_FLIGHT', 'FAILED_RETRYABLE', 'BLOCKED_REVOKED', 'DEAD_LETTER')),
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TEXT NULL,
+            last_error TEXT NULL,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO sync_outbox_v2 (local_seq, op_id, entity_type, entity_id, op_type, payload_json, status, retry_count, next_retry_at, last_error, created_at)
+          SELECT local_seq, op_id, entity_type, entity_id, op_type, payload_json, status, retry_count, next_retry_at, last_error, created_at FROM sync_outbox;
+          DROP TABLE sync_outbox;
+          ALTER TABLE sync_outbox_v2 RENAME TO sync_outbox;
+          CREATE INDEX IF NOT EXISTS idx_outbox_pending ON sync_outbox(status, next_retry_at, local_seq);
+        `);
+      });
+    }
+
+    if (currentVersion < 3) {
+      await db.withTransactionAsync(async () => {
+        await db.execAsync(`
+          CREATE TABLE IF NOT EXISTS sync_outbox_v3 (
+            local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            op_id TEXT NOT NULL UNIQUE,
+            business_id TEXT NOT NULL DEFAULT '',
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            op_type TEXT NOT NULL CHECK (op_type IN ('CREATE', 'UPDATE_MASTER', 'VOID', 'DELETE_MASTER')),
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING'
+              CHECK (status IN ('PENDING', 'IN_FLIGHT', 'FAILED_RETRYABLE', 'BLOCKED_REVOKED', 'DEAD_LETTER')),
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TEXT NULL,
+            last_error TEXT NULL,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO sync_outbox_v3 (local_seq, op_id, business_id, entity_type, entity_id, op_type, payload_json, status, retry_count, next_retry_at, last_error, created_at)
+          SELECT
+            local_seq,
+            op_id,
+            COALESCE(
+              (SELECT value FROM sync_state WHERE key = 'active_business_id' LIMIT 1),
+              CASE
+                WHEN (SELECT COUNT(*) FROM businesses) = 1 THEN (SELECT id FROM businesses LIMIT 1)
+                ELSE ''
+              END
+            ),
+            entity_type,
+            entity_id,
+            op_type,
+            payload_json,
+            status,
+            retry_count,
+            next_retry_at,
+            last_error,
+            created_at
+          FROM sync_outbox;
+          DROP TABLE sync_outbox;
+          ALTER TABLE sync_outbox_v3 RENAME TO sync_outbox;
+          CREATE INDEX IF NOT EXISTS idx_outbox_pending ON sync_outbox(business_id, status, next_retry_at, local_seq);
+        `);
+        await db.runAsync(
+          `INSERT INTO sync_state (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+          [String(CURRENT_SCHEMA_VERSION)],
         );
-        INSERT INTO sync_outbox_v2 (local_seq, op_id, entity_type, entity_id, op_type, payload_json, status, retry_count, next_retry_at, last_error, created_at)
-        SELECT local_seq, op_id, entity_type, entity_id, op_type, payload_json, status, retry_count, next_retry_at, last_error, created_at FROM sync_outbox;
-        DROP TABLE sync_outbox;
-        ALTER TABLE sync_outbox_v2 RENAME TO sync_outbox;
-        CREATE INDEX IF NOT EXISTS idx_outbox_pending ON sync_outbox(status, next_retry_at, local_seq);
-      `);
-      await db.runAsync(
-        `INSERT INTO sync_state (key, value) VALUES ('schema_version', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
-        [String(CURRENT_SCHEMA_VERSION)],
-      );
-    });
+      });
+    }
   }
 }
 

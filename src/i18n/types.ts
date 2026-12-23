@@ -87,6 +87,8 @@ export interface TranslationDictionary {
     readonly createBusinessButton: string;
     readonly checkInviteButton: string;
     readonly signOutThisDevice: string;
+    readonly signOutWarningTitle: string;
+    readonly signOutUnsyncedWarning: string;
   };
   readonly home: {
     readonly remainingStock: string;

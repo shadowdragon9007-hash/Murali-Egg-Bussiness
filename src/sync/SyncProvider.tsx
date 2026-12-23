@@ -48,7 +48,7 @@ export function SyncProvider({
     const db = dbRef.current ?? injectedDb ?? (await getLocalDatabase());
     dbRef.current = db;
     const [count, syncedAt, revoked] = await Promise.all([
-      getPendingOutboxCount(db),
+      businessId ? getPendingOutboxCount(db, businessId) : Promise.resolve(0),
       getSyncStateValue(db, 'last_synced_at'),
       getSyncStateValue(db, 'device_revoked'),
     ]);
@@ -59,7 +59,7 @@ export function SyncProvider({
     } else if (count > 0) {
       setStatus('OFFLINE_PENDING');
     }
-  }, [injectedDb]);
+  }, [businessId, injectedDb]);
 
   const syncNow = useCallback(
     async (forceRetry = false): Promise<SyncRunResult | null> => {

@@ -89,6 +89,9 @@ export const ta: TranslationDictionary = {
     createBusinessButton: 'வணிகத்தை உருவாக்கு',
     checkInviteButton: 'அணுகலை புதுப்பி',
     signOutThisDevice: 'இந்த போனில் இருந்து வெளியேறு',
+    signOutWarningTitle: 'ஒத்திசைக்கப்படாத பரிவர்த்தனைகள்',
+    signOutUnsyncedWarning:
+      'இந்த போனில் ஒத்திசைக்கப்படாத ஆஃப்லைன் மாற்றங்கள் உள்ளன. வெளியேறும் முன் ஒத்திசைக்கவும், அல்லது உள்ளூர் தரவை அழித்து வெளியேற உறுதிப்படுத்தவும்.',
   },
   home: {
     remainingStock: 'மீதமுள்ள இருப்பு',

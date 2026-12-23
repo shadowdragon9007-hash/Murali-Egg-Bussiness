@@ -1,8 +1,16 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as Linking from 'expo-linking';
 import { getLocalDatabase, type SqliteDriver } from '@/db';
 import { getSupabaseClient } from '@/lib/supabase';
-import type { ActorContext } from '@/repositories';
+import { clearAllLocalBusinessData, type ActorContext } from '@/repositories';
 import {
   completeAuthSessionFromUrl,
   getCurrentPlatform,
@@ -52,6 +60,16 @@ export function AppProvider({
   const [deviceRevoked, setDeviceRevoked] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
+  const dbRef = useRef<SqliteDriver | null>(injectedDb ?? null);
+  const actorUserIdRef = useRef<string | null>(initialActor?.userId ?? null);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
+  useEffect(() => {
+    actorUserIdRef.current = actor?.userId ?? null;
+  }, [actor?.userId]);
 
   const clearAuthNotice = useCallback(() => {
     setAuthNotice(null);
@@ -75,10 +93,10 @@ export function AppProvider({
     const driver = db ?? (await getLocalDatabase());
     setDb(driver);
 
-    const [deviceId, supabase] = await Promise.all([
-      getOrCreateDeviceId(),
-      Promise.resolve(getSupabaseClient()),
-    ]);
+    const supabase = getSupabaseClient();
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData.session?.user?.id;
+    const deviceId = userId ? await getOrCreateDeviceId(userId) : undefined;
     const restored = await restoreAppSession({
       db: driver,
       supabase,
@@ -100,13 +118,13 @@ export function AppProvider({
   }, [db, loadBusinessName]);
 
   const signOut = useCallback(async () => {
-    await signOutCurrentDevice(actor?.businessId);
+    await signOutCurrentDevice(actor?.businessId, db ?? undefined);
     setAuthenticated(false);
     setActor(null);
     setBusinessName('');
     setDeviceRevoked(false);
     setAuthNotice(null);
-  }, [actor?.businessId]);
+  }, [actor?.businessId, db]);
 
   const handleIncomingAuthUrl = useCallback(
     async (url: string): Promise<boolean> => {
@@ -166,9 +184,37 @@ export function AppProvider({
       void handleIncomingAuthUrl(url);
     });
 
+    const supabase = getSupabaseClient();
+    const {
+      data: { subscription: authSubscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        void (async () => {
+          const driver = dbRef.current ?? (await getLocalDatabase());
+          await clearAllLocalBusinessData(driver);
+          if (!cancelled) {
+            setAuthenticated(false);
+            setActor(null);
+            setBusinessName('');
+            setDeviceRevoked(false);
+            setAuthNotice(null);
+          }
+        })();
+        return;
+      }
+
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        if (actorUserIdRef.current && session.user.id !== actorUserIdRef.current) {
+          void refreshSession();
+        }
+      }
+    });
+
     return () => {
       cancelled = true;
       subscription.remove();
+      authSubscription.unsubscribe();
     };
   }, [handleIncomingAuthUrl, injectedDb, refreshSession]);
 

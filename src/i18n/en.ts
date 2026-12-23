@@ -89,6 +89,9 @@ export const en: TranslationDictionary = {
     createBusinessButton: 'Create Business Workspace',
     checkInviteButton: 'Refresh Shared Access',
     signOutThisDevice: 'Sign Out This Phone',
+    signOutWarningTitle: 'Unsynchronized Transactions',
+    signOutUnsyncedWarning:
+      'You have unsynchronized offline changes on this phone. Sync before signing out, or confirm to clear local cached data and sign out.',
   },
   home: {
     remainingStock: 'Remaining Stock',

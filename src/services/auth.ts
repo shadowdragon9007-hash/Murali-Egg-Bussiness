@@ -1,6 +1,8 @@
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
+import type { SqliteDriver } from '@/db';
 import { getSupabaseClient } from '@/lib/supabase';
+import { clearAllLocalBusinessData } from '@/repositories';
 import { getCurrentPlatform, getOrCreateDeviceId, logDeviceActivity } from './device';
 
 export const AUTH_CALLBACK_PATH = '/auth/callback';
@@ -229,9 +231,13 @@ export async function updatePassword(newPassword: string): Promise<void> {
 }
 
 /**
- * Signs out ONLY this physical phone (`scope: 'local'`) so other phones remain active.
+ * Signs out ONLY this physical phone (`scope: 'local'`) and clears cached local SQLite
+ * business data so switching accounts on the same device never leaks the previous user's data.
  */
-export async function signOutCurrentDevice(activeBusinessId?: string): Promise<void> {
+export async function signOutCurrentDevice(
+  activeBusinessId?: string,
+  db?: SqliteDriver,
+): Promise<void> {
   if (activeBusinessId) {
     try {
       await logDeviceActivity({
@@ -246,6 +252,9 @@ export async function signOutCurrentDevice(activeBusinessId?: string): Promise<v
   const { error } = await supabase.auth.signOut({ scope: 'local' });
   if (error) {
     throw error;
+  }
+  if (db) {
+    await clearAllLocalBusinessData(db);
   }
 }
 
@@ -295,7 +304,8 @@ export async function createBusinessWorkspace(params: {
   readonly deviceName: string;
 }): Promise<{ readonly businessId: string; readonly deviceId: string }> {
   const supabase = getSupabaseClient();
-  const deviceId = await getOrCreateDeviceId();
+  const { data: sessionData } = await supabase.auth.getSession();
+  const deviceId = await getOrCreateDeviceId(sessionData.session?.user?.id);
 
   const { data, error } = await supabase.rpc('create_business_workspace', {
     p_business_name: params.businessName,

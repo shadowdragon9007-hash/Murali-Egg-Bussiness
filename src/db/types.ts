@@ -38,6 +38,7 @@ export type SyncOutboxStatus =
 export interface SyncOutboxRow {
   readonly local_seq: number;
   readonly op_id: string;
+  readonly business_id: string;
   readonly entity_type: SyncOutboxEntityType;
   readonly entity_id: string;
   readonly op_type: SyncOutboxOpType;

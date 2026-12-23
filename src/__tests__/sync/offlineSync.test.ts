@@ -85,7 +85,7 @@ describe('Phase 3 Local SQLite, Atomic Outbox, Provisional Previews & Session Re
     expect(sales[0]?.id).toBe(sale.id);
     expect(Number(sales[0]?.total_amount_paise)).toBe(45000);
 
-    const outbox = await listOutboxOperations(secondBoot.driver);
+    const outbox = await listOutboxOperations(secondBoot.driver, actor.businessId);
     expect(outbox.map((o) => o.entity_type)).toEqual(['stock_opening', 'customer', 'sale']);
 
     const stock = await getCurrentStock(secondBoot.driver, actor.businessId);
@@ -109,7 +109,7 @@ describe('Phase 3 Local SQLite, Atomic Outbox, Provisional Previews & Session Re
       }),
     ).rejects.toThrow();
 
-    expect(await getPendingOutboxCount(db.driver)).toBe(0);
+    expect(await getPendingOutboxCount(db.driver, actor.businessId)).toBe(0);
     await db.driver.closeAsync();
   });
 
@@ -209,7 +209,7 @@ describe('Phase 3 Local SQLite, Atomic Outbox, Provisional Previews & Session Re
     expect(failedRun.status).toBe('ERROR_RETRYABLE');
     expect(failedRun.remainingOutboxCount).toBe(2);
 
-    const outboxAfterFail = await listOutboxOperations(db.driver);
+    const outboxAfterFail = await listOutboxOperations(db.driver, actor.businessId);
     expect(
       outboxAfterFail.every((o) => o.status === 'FAILED_RETRYABLE' && o.retry_count === 1),
     ).toBe(true);
@@ -265,7 +265,27 @@ describe('Phase 3 Local SQLite, Atomic Outbox, Provisional Previews & Session Re
           }),
         }),
       })),
-      rpc: jest.fn(async () => ({ data: { status: 'DEVICE_REGISTERED' }, error: null })),
+      rpc: jest.fn(async (fnName: string) => {
+        if (fnName === 'ensure_personal_business') {
+          return {
+            data: {
+              business_id: actor.businessId,
+              business_name: 'Offline Test Eggs',
+              business_name_ta: null,
+              eggs_per_plate: 30,
+              currency_code: 'INR',
+              timezone: 'Asia/Kolkata',
+              created_at: new Date().toISOString(),
+              member_id: '40000000-0000-4000-8000-000000000001',
+              role: 'owner',
+              display_name: 'Owner',
+              device_id: actor.deviceId,
+            },
+            error: null,
+          };
+        }
+        return { data: { status: 'DEVICE_REGISTERED' }, error: null };
+      }),
     } as unknown as SupabaseClient;
 
     const restoredOnline = await restoreAppSession({
@@ -307,7 +327,7 @@ describe('Phase 3 Local SQLite, Atomic Outbox, Provisional Previews & Session Re
     expect(restoredOffline.authenticated).toBe(true);
     expect(restoredOffline.offlineReady).toBe(true);
     expect(restoredOffline.actor?.businessId).toBe(actor.businessId);
-    expect(await getPendingOutboxCount(boot2.driver)).toBe(1);
+    expect(await getPendingOutboxCount(boot2.driver, actor.businessId)).toBe(1);
 
     await boot2.driver.closeAsync();
   });

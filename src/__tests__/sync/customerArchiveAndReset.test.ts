@@ -190,7 +190,7 @@ describe('Customer Archive/Delete & Complete Test Data Reset', () => {
       const all = await getCustomerBalances(driver, businessId, { filter: 'all' });
       expect(all.rows.map((r) => r.customer_id)).toEqual([usedCust.id]);
 
-      const outbox = await listOutboxOperations(driver);
+      const outbox = await listOutboxOperations(driver, businessId);
       const deleteOp = outbox.find(
         (op) => op.entity_id === unusedCust.id && op.op_type === 'DELETE_MASTER',
       );
@@ -244,7 +244,7 @@ describe('Customer Archive/Delete & Complete Test Data Reset', () => {
 
       const active = await getCustomerBalances(driver, businessId, { filter: 'active' });
       expect(active.rows.map((r) => r.customer_id)).toEqual([cust.id]);
-      expect(await getPendingOutboxCount(driver)).toBeGreaterThan(0);
+      expect(await getPendingOutboxCount(driver, businessId)).toBeGreaterThan(0);
     } finally {
       await driver.closeAsync();
     }
@@ -368,7 +368,7 @@ describe('Customer Archive/Delete & Complete Test Data Reset', () => {
       // Device A operational data & outbox wiped; auth/workspace/device preserved
       expect((await getCustomerBalances(dbA, businessId, { filter: 'all' })).rows).toHaveLength(0);
       expect((await getCurrentStock(dbA, businessId)).remainingEggs).toBe(0);
-      expect(await getPendingOutboxCount(dbA)).toBe(0);
+      expect(await getPendingOutboxCount(dbA, businessId)).toBe(0);
       expect(await getSyncStateValue(dbA, 'active_business_id')).toBe(businessId);
       expect(await getSyncStateValue(dbA, 'device_id')).toBe(phoneADeviceId);
       expect(await getSyncStateValue(dbA, 'reset_epoch')).toBe('1');
