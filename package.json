@@ -1,0 +1,47 @@
+{
+  "name": "egg-business-manager",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit",
+    "lint": "expo lint",
+    "test": "jest",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" App.tsx"
+  },
+  "dependencies": {
+    "@expo-google-fonts/noto-sans-tamil": "^0.4.3",
+    "@react-native-community/netinfo": "12.0.1",
+    "@supabase/supabase-js": "^2.121.0",
+    "expo": "~58.1.5",
+    "expo-asset": "~58.0.21",
+    "expo-crypto": "~58.0.9",
+    "expo-file-system": "~58.0.18",
+    "expo-linking": "~58.0.18",
+    "expo-print": "~58.0.9",
+    "expo-secure-store": "~58.0.4",
+    "expo-sharing": "~58.0.25",
+    "expo-sqlite": "~58.0.20",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1"
+  },
+  "devDependencies": {
+    "@testing-library/react-native": "^14.1.1",
+    "@types/jest": "^29.5.14",
+    "@types/react": "~19.3.0",
+    "@types/sql.js": "^1.16.1",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "^58.0.4",
+    "jest": "^29.7.0",
+    "jest-expo": "^58.0.18",
+    "prettier": "^3.5.3",
+    "sql.js": "^1.17.0",
+    "typescript": "~6.0.3"
+  },
+  "private": true
+}

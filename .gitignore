@@ -1,0 +1,67 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Expo & React Native
+.expo/
+.expo-shared/
+dist/
+web-build/
+expo-env.d.ts
+*.tsbuildinfo
+.metro-health-check*
+
+# Native build artifacts (if generated via prebuild)
+ios/
+android/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.ipa
+*.apk
+*.aab
+Pods/
+.gradle/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+*.pem
+
+# Supabase local development
+supabase/.temp/
+supabase/.branches/
+supabase/logs/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing & coverage
+coverage/
+.jest/
+
+# Local databases & generated test artifacts
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+*.pdf
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

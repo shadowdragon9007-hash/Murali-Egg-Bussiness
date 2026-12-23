@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": "Egg Business Manager",
+    "slug": "egg-slaes-tracker",
+    "scheme": "eggmanager",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.eggmanager.app"
+    },
+    "android": {
+      "package": "com.eggmanager.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-sharing",
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "1d5d1154-73da-4700-9781-2b31502a82a0"
+      }
+    },
+    "owner": "vignesh652006"
+  }
+}
