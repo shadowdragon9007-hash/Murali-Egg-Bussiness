@@ -30,7 +30,7 @@ export type SyncOutboxEntityType =
   | 'sale'
   | 'customer_payment';
 
-export type SyncOutboxOpType = 'CREATE' | 'UPDATE_MASTER' | 'VOID';
+export type SyncOutboxOpType = 'CREATE' | 'UPDATE_MASTER' | 'VOID' | 'DELETE_MASTER';
 
 export type SyncOutboxStatus =
   'PENDING' | 'IN_FLIGHT' | 'FAILED_RETRYABLE' | 'BLOCKED_REVOKED' | 'DEAD_LETTER';

@@ -14,10 +14,12 @@ import {
 import { useApp } from '@/context/AppContext';
 import { formatEggQuantity, getTodayIstDate } from '@/domain';
 import { useI18n } from '@/i18n';
+import { getSupabaseClient } from '@/lib/supabase';
 import {
   createStockAdjustment,
   getActiveStockOpening,
   getCurrentStock,
+  getCurrentUserBusinessRole,
   listAuditLogs,
   listStockMovements,
   setStockOpening,
@@ -28,7 +30,7 @@ import {
   type StockMovementRow,
   type StockReasonCategory,
 } from '@/repositories';
-import { useSync } from '@/sync';
+import { executeResetAllTestData, RESET_CONFIRMATION_PHRASE, useSync } from '@/sync';
 import { colors, radii, spacing } from '@/theme';
 
 const REASONS: readonly StockReasonCategory[] = [
@@ -80,6 +82,13 @@ export function StockMoreScreen() {
   } | null>(null);
   const [voidReason, setVoidReason] = useState('');
 
+  // Data Management / Reset All Test Data (Testing phase only)
+  const [userRole, setUserRole] = useState<'owner' | 'staff' | null>(null);
+  const [resetVisible, setResetVisible] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<string | null>(null);
+
   useEffect(() => {
     if (!db || !actor) return;
     let active = true;
@@ -88,17 +97,42 @@ export function StockMoreScreen() {
       getActiveStockOpening(db, actor.businessId),
       listStockMovements(db, actor.businessId),
       listAuditLogs(db, actor.businessId),
-    ]).then(([st, open, mov, aud]) => {
+      getCurrentUserBusinessRole(db, actor.businessId, actor.userId),
+    ]).then(([st, open, mov, aud, role]) => {
       if (!active) return;
       setStock(st);
       setActiveOpening(open);
       setMovements(mov);
       setAuditLogs(aud);
+      setUserRole(role);
     });
     return () => {
       active = false;
     };
   }, [db, actor, dataVersion]);
+
+  const handleResetAllTestData = async () => {
+    if (!db || !actor) return;
+    setResetFeedback(null);
+    setResetting(true);
+    try {
+      await executeResetAllTestData({
+        db,
+        supabase: getSupabaseClient(),
+        businessId: actor.businessId,
+        deviceId: actor.deviceId,
+        confirmationText: resetConfirmText,
+      });
+      setResetVisible(false);
+      setResetConfirmText('');
+      setResetFeedback(t.stock.resetSuccess);
+      bumpDataVersion();
+    } catch (err) {
+      setResetFeedback(err instanceof Error ? err.message : 'Reset failed');
+    } finally {
+      setResetting(false);
+    }
+  };
 
   const handleSaveOpening = async () => {
     if (!db || !actor) return;
@@ -250,11 +284,75 @@ export function StockMoreScreen() {
         </Card>
       ))}
 
+      <Card variant="subtle">
+        <MonoText variant="heading">{t.stock.dataManagementTitle}</MonoText>
+        <MonoText variant="caption" tone="secondary">
+          {userRole === 'owner' ? t.stock.resetWarning : t.stock.resetOwnerOnly}
+        </MonoText>
+        {resetFeedback ? (
+          <MonoText testID="reset-feedback" variant="caption" tone="primary">
+            {resetFeedback}
+          </MonoText>
+        ) : null}
+        <MonoButton
+          testID="open-reset-test-data-btn"
+          label={t.stock.resetTestDataButton}
+          variant="secondary"
+          disabled={userRole !== 'owner'}
+          onPress={() => {
+            setResetFeedback(null);
+            setResetConfirmText('');
+            setResetVisible(true);
+          }}
+        />
+      </Card>
+
       <MonoButton
         label={t.auth.signOutThisDevice}
         variant="secondary"
         onPress={() => void signOut()}
       />
+
+      <Modal visible={resetVisible} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <MonoText variant="title">{t.stock.resetTestDataButton}</MonoText>
+            <MonoText variant="caption" tone="primary">
+              {t.stock.resetWarning}
+            </MonoText>
+            <TextInputField
+              testID="reset-confirm-input"
+              label={t.stock.resetTypeLabel}
+              value={resetConfirmText}
+              onChangeText={setResetConfirmText}
+              autoCapitalize="characters"
+              placeholder={RESET_CONFIRMATION_PHRASE}
+            />
+            {resetFeedback ? (
+              <MonoText variant="caption" tone="primary">
+                {resetFeedback}
+              </MonoText>
+            ) : null}
+            <View style={styles.rowBetween}>
+              <MonoButton
+                label={t.common.cancel}
+                variant="secondary"
+                disabled={resetting}
+                onPress={() => setResetVisible(false)}
+                style={styles.halfBtn}
+              />
+              <MonoButton
+                testID="confirm-reset-test-data-btn"
+                label={t.common.confirm}
+                loading={resetting}
+                disabled={resetting || resetConfirmText !== RESET_CONFIRMATION_PHRASE}
+                onPress={() => void handleResetAllTestData()}
+                style={styles.halfBtn}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={openingVisible} transparent animationType="slide">
         <View style={styles.modalBackdrop}>

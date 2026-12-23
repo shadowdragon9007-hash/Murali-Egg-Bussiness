@@ -23,6 +23,7 @@ import {
   createCustomer,
   getCustomerBalances,
   listRecentSales,
+  restoreCustomer,
   type CustomerBalanceRow,
   type CustomerType,
   type SaleListItem,
@@ -51,6 +52,8 @@ export function SalesTabScreen({ onSelectCustomer, onOpenNewSale }: SalesTabScre
   const [subTab, setSubTab] = useState<'customers' | 'sales'>('customers');
   const [search, setSearch] = useState('');
   const [customers, setCustomers] = useState<CustomerBalanceRow[]>([]);
+  const [archivedCustomers, setArchivedCustomers] = useState<CustomerBalanceRow[]>([]);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [sales, setSales] = useState<SaleListItem[]>([]);
   const [isProvisional, setIsProvisional] = useState(false);
 
@@ -66,11 +69,13 @@ export function SalesTabScreen({ onSelectCustomer, onOpenNewSale }: SalesTabScre
     if (!db || !actor) return;
     let active = true;
     void Promise.all([
-      getCustomerBalances(db, actor.businessId),
+      getCustomerBalances(db, actor.businessId, { filter: 'active' }),
+      getCustomerBalances(db, actor.businessId, { filter: 'archived' }),
       listRecentSales(db, actor.businessId),
-    ]).then(([custRes, salesRes]) => {
+    ]).then(([custRes, archRes, salesRes]) => {
       if (!active) return;
       setCustomers(custRes.rows);
+      setArchivedCustomers(archRes.rows);
       setIsProvisional(custRes.isProvisional);
       setSales(salesRes);
     });
@@ -78,6 +83,13 @@ export function SalesTabScreen({ onSelectCustomer, onOpenNewSale }: SalesTabScre
       active = false;
     };
   }, [db, actor, dataVersion]);
+
+  const handleRestoreCustomer = async (customerId: string) => {
+    if (!db || !actor) return;
+    await restoreCustomer(db, actor, customerId);
+    bumpDataVersion();
+    void syncNow();
+  };
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -222,6 +234,40 @@ export function SalesTabScreen({ onSelectCustomer, onOpenNewSale }: SalesTabScre
               );
             })
           )}
+
+          {archivedCustomers.length > 0 ? (
+            <View style={styles.listSection}>
+              <MonoButton
+                testID="archived-customers-toggle"
+                label={`${t.customers.archivedSection} (${archivedCustomers.length}) ${archivedExpanded ? '▲' : '▼'}`}
+                variant="ghost"
+                onPress={() => setArchivedExpanded((v) => !v)}
+              />
+              {archivedExpanded
+                ? archivedCustomers.map((c) => (
+                    <Card key={c.customer_id} variant="subtle">
+                      <View style={styles.rowBetween}>
+                        <Pressable
+                          onPress={() => onSelectCustomer(c.customer_id)}
+                          style={styles.rowLeft}
+                        >
+                          <MonoText variant="heading">{c.name}</MonoText>
+                          <MonoText variant="caption" tone="secondary">
+                            {t.customers.archivedBadge} · {formatPaiseToInr(c.pending_amount_paise)}
+                          </MonoText>
+                        </Pressable>
+                        <MonoButton
+                          testID={`restore-customer-btn-${c.customer_id}`}
+                          label={t.customers.restoreCustomer}
+                          variant="secondary"
+                          onPress={() => void handleRestoreCustomer(c.customer_id)}
+                        />
+                      </View>
+                    </Card>
+                  ))
+                : null}
+            </View>
+          ) : null}
         </View>
       ) : (
         <View style={styles.listSection}>

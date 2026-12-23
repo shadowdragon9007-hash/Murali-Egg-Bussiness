@@ -1,5 +1,12 @@
 import * as Crypto from 'expo-crypto';
-import type { SqlBindValue, SqliteDriver, SyncOutboxEntityType, SyncOutboxRow } from '@/db';
+import {
+  setSyncStateValue,
+  type SqlBindValue,
+  type SqliteDriver,
+  type SyncOutboxEntityType,
+  type SyncOutboxOpType,
+  type SyncOutboxRow,
+} from '@/db';
 import {
   computeSaleTotals,
   getTodayIstDate,
@@ -80,7 +87,7 @@ async function enqueueOutbox(
   params: {
     readonly entityType: SyncOutboxEntityType;
     readonly entityId: string;
-    readonly opType: 'CREATE' | 'UPDATE_MASTER' | 'VOID';
+    readonly opType: SyncOutboxOpType;
     readonly payload: Record<string, unknown>;
     readonly createdAt: string;
   },
@@ -767,6 +774,17 @@ export async function createSale(
   const notes = input.notes?.trim() || null;
 
   await db.withTransactionAsync(async () => {
+    const customerRow = await db.getFirstAsync<{ is_active: number }>(
+      `SELECT is_active FROM customers WHERE id = ? AND business_id = ?;`,
+      [input.customerId, actor.businessId],
+    );
+    if (!customerRow) {
+      throw new Error('Customer not found');
+    }
+    if (Number(customerRow.is_active) !== 1) {
+      throw new Error('Cannot create sale for an archived customer');
+    }
+
     await db.runAsync(
       `INSERT INTO sales (
         id, business_id, customer_id, sale_date, occurred_at,
@@ -1003,13 +1021,28 @@ export async function getCurrentStock(
   };
 }
 
+export type CustomerFilter = 'active' | 'archived' | 'all';
+
 export async function getCustomerBalances(
   db: SqliteDriver,
   businessId: string,
+  options: { readonly filter?: CustomerFilter } = {},
 ): Promise<{ readonly rows: CustomerBalanceRow[]; readonly isProvisional: boolean }> {
+  const filter = options.filter ?? 'active';
+  const activeClause =
+    filter === 'active'
+      ? 'AND c.is_active = 1'
+      : filter === 'archived'
+        ? 'AND c.is_active = 0'
+        : '';
+
   const [rows, pendingOutboxCount] = await Promise.all([
     db.getAllAsync<CustomerBalanceRow>(
-      `SELECT * FROM v_customer_balances WHERE business_id = ? ORDER BY pending_amount_paise DESC, name ASC;`,
+      `SELECT v.*
+       FROM v_customer_balances v
+       JOIN customers c ON c.id = v.customer_id AND c.business_id = v.business_id
+       WHERE v.business_id = ? ${activeClause}
+       ORDER BY v.pending_amount_paise DESC, v.name ASC;`,
       [businessId],
     ),
     getPendingOutboxCount(db),
@@ -1259,6 +1292,160 @@ export async function updateCustomer(
         is_active: isActive,
       },
     });
+  });
+}
+
+async function setCustomerActiveStatus(
+  db: SqliteDriver,
+  actor: ActorContext,
+  customerId: string,
+  isActive: boolean,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    const res = await db.runAsync(
+      `UPDATE customers
+       SET is_active = ?, version = version + 1, updated_at = ?
+       WHERE id = ? AND business_id = ?;`,
+      [isActive ? 1 : 0, nowIso, customerId, actor.businessId],
+    );
+    if (res.changes === 0) throw new Error('Customer not found');
+
+    await enqueueOutbox(db, {
+      entityType: 'customer',
+      entityId: customerId,
+      opType: 'UPDATE_MASTER',
+      createdAt: nowIso,
+      payload: {
+        is_active: isActive,
+      },
+    });
+  });
+}
+
+export async function archiveCustomer(
+  db: SqliteDriver,
+  actor: ActorContext,
+  customerId: string,
+): Promise<void> {
+  await setCustomerActiveStatus(db, actor, customerId, false);
+}
+
+export async function restoreCustomer(
+  db: SqliteDriver,
+  actor: ActorContext,
+  customerId: string,
+): Promise<void> {
+  await setCustomerActiveStatus(db, actor, customerId, true);
+}
+
+export interface CustomerReferenceCounts {
+  readonly salesCount: number;
+  readonly paymentsCount: number;
+  readonly openingsCount: number;
+  readonly totalCount: number;
+}
+
+export async function getCustomerReferenceCounts(
+  db: SqliteDriver,
+  businessId: string,
+  customerId: string,
+): Promise<CustomerReferenceCounts> {
+  const [salesRow, paymentsRow, openingsRow] = await Promise.all([
+    db.getFirstAsync<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM sales WHERE business_id = ? AND customer_id = ?;`,
+      [businessId, customerId],
+    ),
+    db.getFirstAsync<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM customer_payments WHERE business_id = ? AND customer_id = ?;`,
+      [businessId, customerId],
+    ),
+    db.getFirstAsync<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM customer_opening_balances WHERE business_id = ? AND customer_id = ?;`,
+      [businessId, customerId],
+    ),
+  ]);
+  const salesCount = Number(salesRow?.cnt ?? 0);
+  const paymentsCount = Number(paymentsRow?.cnt ?? 0);
+  const openingsCount = Number(openingsRow?.cnt ?? 0);
+  return {
+    salesCount,
+    paymentsCount,
+    openingsCount,
+    totalCount: salesCount + paymentsCount + openingsCount,
+  };
+}
+
+export async function deleteCustomerIfUnused(
+  db: SqliteDriver,
+  actor: ActorContext,
+  customerId: string,
+): Promise<void> {
+  const refs = await getCustomerReferenceCounts(db, actor.businessId, customerId);
+  if (refs.totalCount > 0) {
+    throw new Error(
+      'Cannot permanently delete a customer with existing sales, payments, or opening balances. Archive them instead.',
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    const res = await db.runAsync(`DELETE FROM customers WHERE id = ? AND business_id = ?;`, [
+      customerId,
+      actor.businessId,
+    ]);
+    if (res.changes === 0) throw new Error('Customer not found');
+
+    await enqueueOutbox(db, {
+      entityType: 'customer',
+      entityId: customerId,
+      opType: 'DELETE_MASTER',
+      createdAt: nowIso,
+      payload: {
+        created_at: nowIso,
+      },
+    });
+  });
+}
+
+export async function getCurrentUserBusinessRole(
+  db: SqliteDriver,
+  businessId: string,
+  userId: string,
+): Promise<'owner' | 'staff' | null> {
+  const row = await db.getFirstAsync<{ role: 'owner' | 'staff' }>(
+    `SELECT role FROM business_members WHERE business_id = ? AND user_id = ? AND is_active = 1 LIMIT 1;`,
+    [businessId, userId],
+  );
+  return row?.role ?? null;
+}
+
+/**
+ * Atomically wipes all operational business data and stale outbox items from local SQLite
+ * after a server-confirmed test data reset, while preserving auth/device/workspace/language state.
+ */
+export async function resetLocalBusinessTestData(
+  db: SqliteDriver,
+  businessId: string,
+  newResetEpoch: number,
+): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`DELETE FROM audit_logs WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM customer_payments WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM sales WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM trader_payments WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM purchases WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM stock_adjustments WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM stock_openings WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM customer_opening_balances WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM trader_opening_balances WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM customers WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM traders WHERE business_id = ?;`, [businessId]);
+    await db.runAsync(`DELETE FROM sync_outbox;`);
+
+    await setSyncStateValue(db, 'last_server_seq', '0');
+    await setSyncStateValue(db, 'last_synced_at', '');
+    await setSyncStateValue(db, 'reset_epoch', String(newResetEpoch));
   });
 }
 

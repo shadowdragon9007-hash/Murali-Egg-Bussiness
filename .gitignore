@@ -65,3 +65,14 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies and build files
+node_modules/
+.expo/
+dist/
+build/

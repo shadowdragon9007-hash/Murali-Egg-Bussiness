@@ -1,13 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import * as Linking from 'expo-linking';
 import { getLocalDatabase, type SqliteDriver } from '@/db';
 import { getSupabaseClient } from '@/lib/supabase';
 import type { ActorContext } from '@/repositories';
 import {
+  completeAuthSessionFromUrl,
   getCurrentPlatform,
   getOrCreateDeviceId,
   restoreAppSession,
   signOutCurrentDevice,
 } from '@/services';
+
+export interface AuthNotice {
+  readonly tone: 'success' | 'error';
+  readonly text: string;
+}
 
 interface AppContextValue {
   readonly db: SqliteDriver | null;
@@ -17,6 +24,8 @@ interface AppContextValue {
   readonly businessName: string;
   readonly deviceRevoked: boolean;
   readonly dataVersion: number;
+  readonly authNotice: AuthNotice | null;
+  readonly clearAuthNotice: () => void;
   readonly bumpDataVersion: () => void;
   readonly refreshSession: () => Promise<void>;
   readonly signOut: () => Promise<void>;
@@ -42,6 +51,11 @@ export function AppProvider({
   const [businessName, setBusinessName] = useState(initialBusinessName ?? '');
   const [deviceRevoked, setDeviceRevoked] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
+  const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
+
+  const clearAuthNotice = useCallback(() => {
+    setAuthNotice(null);
+  }, []);
 
   const bumpDataVersion = useCallback(() => {
     setDataVersion((v) => v + 1);
@@ -91,7 +105,42 @@ export function AppProvider({
     setActor(null);
     setBusinessName('');
     setDeviceRevoked(false);
+    setAuthNotice(null);
   }, [actor?.businessId]);
+
+  const handleIncomingAuthUrl = useCallback(
+    async (url: string): Promise<boolean> => {
+      try {
+        const result = await completeAuthSessionFromUrl(url);
+        if (!result.handled) {
+          return false;
+        }
+        if (result.sessionEstablished) {
+          await refreshSession();
+          setAuthNotice({
+            tone: 'success',
+            text:
+              result.type === 'signup'
+                ? 'Email confirmed. You are now signed in.'
+                : 'Authentication completed.',
+          });
+        } else {
+          setAuthNotice({
+            tone: 'error',
+            text: 'Verification link did not establish a session. Please try signing in.',
+          });
+        }
+        return true;
+      } catch (err) {
+        setAuthNotice({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Authentication link failed.',
+        });
+        return true;
+      }
+    },
+    [refreshSession],
+  );
 
   useEffect(() => {
     if (injectedDb !== undefined) {
@@ -101,7 +150,11 @@ export function AppProvider({
     let cancelled = false;
     (async () => {
       try {
-        await refreshSession();
+        const initialUrl = await Linking.getInitialURL();
+        const handledInitial = initialUrl ? await handleIncomingAuthUrl(initialUrl) : false;
+        if (!handledInitial) {
+          await refreshSession();
+        }
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -109,10 +162,15 @@ export function AppProvider({
       }
     })();
 
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      void handleIncomingAuthUrl(url);
+    });
+
     return () => {
       cancelled = true;
+      subscription.remove();
     };
-  }, [injectedDb, refreshSession]);
+  }, [handleIncomingAuthUrl, injectedDb, refreshSession]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -123,6 +181,8 @@ export function AppProvider({
       businessName,
       deviceRevoked,
       dataVersion,
+      authNotice,
+      clearAuthNotice,
       bumpDataVersion,
       refreshSession,
       signOut,
@@ -135,6 +195,8 @@ export function AppProvider({
       businessName,
       deviceRevoked,
       dataVersion,
+      authNotice,
+      clearAuthNotice,
       bumpDataVersion,
       refreshSession,
       signOut,

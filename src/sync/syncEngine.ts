@@ -6,6 +6,7 @@ import {
   type SqliteDriver,
   type SyncOutboxRow,
 } from '@/db';
+import { resetLocalBusinessTestData } from '@/repositories';
 
 export type SyncStatusCode =
   'IDLE' | 'SYNCING' | 'SYNCED' | 'OFFLINE_PENDING' | 'ERROR_RETRYABLE' | 'DEVICE_REVOKED';
@@ -36,6 +37,10 @@ function computeBackoffMs(retryCount: number): number {
 function isRevokedDeviceError(message: string): boolean {
   const lower = message.toLowerCase();
   return lower.includes('revoked') || lower.includes('unregistered');
+}
+
+function isResetEpochMismatchError(message: string): boolean {
+  return message.includes('RESET_EPOCH_MISMATCH');
 }
 
 function boolToInt(val: unknown): number {
@@ -485,6 +490,23 @@ async function applyPulledChanges(
           Number(al.server_seq),
         ],
       );
+
+      if (
+        String(al.action) === 'CUSTOMER_DELETED' &&
+        al.entity_type === 'customer' &&
+        al.entity_id &&
+        !pendingEntityIds.has(String(al.entity_id))
+      ) {
+        const custId = String(al.entity_id);
+        await db.runAsync(
+          `DELETE FROM customers
+           WHERE id = ? AND business_id = ?
+             AND NOT EXISTS (SELECT 1 FROM sales WHERE customer_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM customer_payments WHERE customer_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM customer_opening_balances WHERE customer_id = ?);`,
+          [custId, String(al.business_id), custId, custId, custId],
+        );
+      }
     }
 
     await setSyncStateValue(db, 'last_server_seq', String(latestSeq));
@@ -535,6 +557,9 @@ export class SyncEngine {
     readonly forceRetryDue?: boolean;
   }): Promise<SyncRunResult> {
     let pushedCount = 0;
+    let forceFullPullAfterReset = false;
+    const localResetEpoch =
+      Number.parseInt((await getSyncStateValue(this.db, 'reset_epoch')) ?? '0', 10) || 0;
 
     // Reset any stale IN_FLIGHT rows left behind by a mid-sync crash/app close
     await this.db.runAsync(`UPDATE sync_outbox SET status = 'PENDING' WHERE status = 'IN_FLIGHT';`);
@@ -569,81 +594,89 @@ export class SyncEngine {
         p_business_id: params.businessId,
         p_device_id: params.deviceId,
         p_ops: rpcPayload,
+        p_reset_epoch: localResetEpoch,
       });
 
       if (pushErr) {
         const message = pushErr.message || 'Push sync failed';
-        const revoked = isRevokedDeviceError(message);
-
-        if (revoked) {
-          await this.db.withTransactionAsync(async () => {
-            await setSyncStateValue(this.db, 'device_revoked', '1');
-            await this.db.runAsync(
-              `UPDATE sync_outbox
-               SET status = 'BLOCKED_REVOKED',
-                   last_error = ?
-               WHERE op_id IN (${placeholders});`,
-              [message, ...opIds],
-            );
-          });
+        if (isResetEpochMismatchError(message)) {
+          // Server test data was reset: pull from seq 0 to reconcile epoch & clear stale outbox
+          forceFullPullAfterReset = true;
         } else {
-          // Transient / network error: preserve all unsynced records with exponential backoff
-          await this.db.withTransactionAsync(async () => {
-            for (const op of dueOps) {
-              const nextRetryCount = op.retry_count + 1;
-              const nextRetryAt = new Date(
-                Date.now() + computeBackoffMs(nextRetryCount),
-              ).toISOString();
+          const revoked = isRevokedDeviceError(message);
+
+          if (revoked) {
+            await this.db.withTransactionAsync(async () => {
+              await setSyncStateValue(this.db, 'device_revoked', '1');
               await this.db.runAsync(
                 `UPDATE sync_outbox
-                 SET status = 'FAILED_RETRYABLE',
-                     retry_count = ?,
-                     next_retry_at = ?,
+                 SET status = 'BLOCKED_REVOKED',
                      last_error = ?
-                 WHERE op_id = ?;`,
-                [nextRetryCount, nextRetryAt, message, op.op_id],
+                 WHERE op_id IN (${placeholders});`,
+                [message, ...opIds],
               );
-            }
-          });
+            });
+          } else {
+            // Transient / network error: preserve all unsynced records with exponential backoff
+            await this.db.withTransactionAsync(async () => {
+              for (const op of dueOps) {
+                const nextRetryCount = op.retry_count + 1;
+                const nextRetryAt = new Date(
+                  Date.now() + computeBackoffMs(nextRetryCount),
+                ).toISOString();
+                await this.db.runAsync(
+                  `UPDATE sync_outbox
+                   SET status = 'FAILED_RETRYABLE',
+                       retry_count = ?,
+                       next_retry_at = ?,
+                       last_error = ?
+                   WHERE op_id = ?;`,
+                  [nextRetryCount, nextRetryAt, message, op.op_id],
+                );
+              }
+            });
+          }
+
+          const remaining = await this.countOutbox();
+          return {
+            status: revoked ? 'DEVICE_REVOKED' : 'ERROR_RETRYABLE',
+            pushedCount: 0,
+            pulledSeq: Number((await getSyncStateValue(this.db, 'last_server_seq')) ?? '0'),
+            remainingOutboxCount: remaining,
+            lastSyncedAt: await getSyncStateValue(this.db, 'last_synced_at'),
+            errorMessage: message,
+          };
+        }
+      }
+
+      if (!forceFullPullAfterReset) {
+        // Remove confirmed APPLIED / ALREADY_APPLIED items from outbox atomically
+        const results = (pushData as { results?: PushOpResult[] } | null)?.results ?? [];
+        const confirmedOpIds = results
+          .filter((r) => r.status === 'APPLIED' || r.status === 'ALREADY_APPLIED')
+          .map((r) => r.op_id);
+
+        if (confirmedOpIds.length > 0) {
+          const delPlaceholders = confirmedOpIds.map(() => '?').join(',');
+          await this.db.runAsync(
+            `DELETE FROM sync_outbox WHERE op_id IN (${delPlaceholders});`,
+            confirmedOpIds,
+          );
+          pushedCount = confirmedOpIds.length;
         }
 
-        const remaining = await this.countOutbox();
-        return {
-          status: revoked ? 'DEVICE_REVOKED' : 'ERROR_RETRYABLE',
-          pushedCount: 0,
-          pulledSeq: Number((await getSyncStateValue(this.db, 'last_server_seq')) ?? '0'),
-          remainingOutboxCount: remaining,
-          lastSyncedAt: await getSyncStateValue(this.db, 'last_synced_at'),
-          errorMessage: message,
-        };
+        await setSyncStateValue(this.db, 'device_revoked', '0');
       }
-
-      // Remove confirmed APPLIED / ALREADY_APPLIED items from outbox atomically
-      const results = (pushData as { results?: PushOpResult[] } | null)?.results ?? [];
-      const confirmedOpIds = results
-        .filter((r) => r.status === 'APPLIED' || r.status === 'ALREADY_APPLIED')
-        .map((r) => r.op_id);
-
-      if (confirmedOpIds.length > 0) {
-        const delPlaceholders = confirmedOpIds.map(() => '?').join(',');
-        await this.db.runAsync(
-          `DELETE FROM sync_outbox WHERE op_id IN (${delPlaceholders});`,
-          confirmedOpIds,
-        );
-        pushedCount = confirmedOpIds.length;
-      }
-
-      await setSyncStateValue(this.db, 'device_revoked', '0');
     }
 
     // 2. Incremental Pull using monotonic server_seq cursor
     const lastSeqStr = (await getSyncStateValue(this.db, 'last_server_seq')) ?? '0';
-    const lastSeq = Number.parseInt(lastSeqStr, 10) || 0;
+    let effectiveAfterSeq = forceFullPullAfterReset ? 0 : Number.parseInt(lastSeqStr, 10) || 0;
 
-    const { data: pullData, error: pullErr } = await this.supabase.rpc('sync_pull_changes', {
+    let { data: pullData, error: pullErr } = await this.supabase.rpc('sync_pull_changes', {
       p_business_id: params.businessId,
       p_device_id: params.deviceId,
-      p_after_seq: lastSeq,
+      p_after_seq: effectiveAfterSeq,
     });
 
     if (pullErr) {
@@ -655,11 +688,29 @@ export class SyncEngine {
       return {
         status: revoked ? 'DEVICE_REVOKED' : 'ERROR_RETRYABLE',
         pushedCount,
-        pulledSeq: lastSeq,
+        pulledSeq: effectiveAfterSeq,
         remainingOutboxCount: await this.countOutbox(),
         lastSyncedAt: await getSyncStateValue(this.db, 'last_synced_at'),
         errorMessage: message,
       };
+    }
+
+    const serverResetEpoch = Number(
+      (pullData as Record<string, unknown> | null)?.reset_epoch ?? localResetEpoch,
+    );
+    if (serverResetEpoch > localResetEpoch) {
+      await resetLocalBusinessTestData(this.db, params.businessId, serverResetEpoch);
+      if (effectiveAfterSeq > 0) {
+        effectiveAfterSeq = 0;
+        const freshPull = await this.supabase.rpc('sync_pull_changes', {
+          p_business_id: params.businessId,
+          p_device_id: params.deviceId,
+          p_after_seq: 0,
+        });
+        if (!freshPull.error) {
+          pullData = freshPull.data;
+        }
+      }
     }
 
     // Protect any remaining unsynced local entity IDs from being overwritten during pull
@@ -691,4 +742,40 @@ export class SyncEngine {
     );
     return row ? Number(row.count) : 0;
   }
+}
+
+export const RESET_CONFIRMATION_PHRASE = 'DELETE ALL TEST DATA';
+
+/**
+ * Atomically resets all operational test data on Supabase via the owner-only
+ * `reset_business_test_data` RPC, then wipes local SQLite operational tables & outbox.
+ */
+export async function executeResetAllTestData(params: {
+  readonly db: SqliteDriver;
+  readonly supabase: SupabaseClient;
+  readonly businessId: string;
+  readonly deviceId: string;
+  readonly confirmationText: string;
+}): Promise<{ readonly resetEpoch: number; readonly lastResetAt: string }> {
+  if (params.confirmationText !== RESET_CONFIRMATION_PHRASE) {
+    throw new Error(`Please type ${RESET_CONFIRMATION_PHRASE} to confirm.`);
+  }
+
+  const { data, error } = await params.supabase.rpc('reset_business_test_data', {
+    p_business_id: params.businessId,
+    p_device_id: params.deviceId,
+    p_confirmation_text: params.confirmationText,
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  const payload = (data ?? {}) as { reset_epoch?: number; last_reset_at?: string };
+  const resetEpoch = Number(payload.reset_epoch ?? 1);
+  const lastResetAt = String(payload.last_reset_at ?? new Date().toISOString());
+
+  await resetLocalBusinessTestData(params.db, params.businessId, resetEpoch);
+
+  return { resetEpoch, lastResetAt };
 }

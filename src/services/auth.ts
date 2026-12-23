@@ -1,8 +1,23 @@
 import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import { getSupabaseClient } from '@/lib/supabase';
 import { getCurrentPlatform, getOrCreateDeviceId, logDeviceActivity } from './device';
 
+export const AUTH_CALLBACK_PATH = '/auth/callback';
+
 export type MemberRole = 'owner' | 'staff';
+
+export type AuthCallbackType = 'signup' | 'recovery' | 'oauth' | 'magiclink' | 'unknown';
+
+export interface AuthCallbackResult {
+  readonly handled: boolean;
+  readonly type: AuthCallbackType;
+  readonly sessionEstablished: boolean;
+}
+
+export interface GoogleSignInResult {
+  readonly status: 'success' | 'cancelled';
+}
 
 export interface BusinessMembership {
   readonly id: string;
@@ -20,11 +35,116 @@ export interface BusinessMembership {
   };
 }
 
+export function getAuthRedirectUrl(path: string = AUTH_CALLBACK_PATH): string {
+  return Linking.createURL(path);
+}
+
+function parseParamSegment(segment: string, target: Record<string, string>): void {
+  if (!segment) {
+    return;
+  }
+  for (const pair of segment.split('&')) {
+    if (!pair) continue;
+    const eqIndex = pair.indexOf('=');
+    const rawKey = eqIndex >= 0 ? pair.slice(0, eqIndex) : pair;
+    const rawValue = eqIndex >= 0 ? pair.slice(eqIndex + 1) : '';
+    const key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    const value = decodeURIComponent(rawValue.replace(/\+/g, ' '));
+    if (key) {
+      target[key] = value;
+    }
+  }
+}
+
+export function extractAuthParamsFromUrl(url: string): Record<string, string> {
+  const params: Record<string, string> = {};
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hashPart = hashIndex >= 0 ? url.slice(hashIndex + 1) : '';
+
+  const queryIndex = beforeHash.indexOf('?');
+  const queryPart = queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '';
+
+  parseParamSegment(queryPart, params);
+  parseParamSegment(hashPart, params);
+  return params;
+}
+
+function normalizeCallbackType(rawType: string | undefined, hasCode: boolean): AuthCallbackType {
+  if (rawType === 'signup' || rawType === 'recovery' || rawType === 'magiclink') {
+    return rawType;
+  }
+  if (hasCode) {
+    return 'oauth';
+  }
+  return 'unknown';
+}
+
+/**
+ * Completes a Supabase auth session from an incoming deep-link URL
+ * (email confirmation, Google OAuth, or password recovery).
+ */
+export async function completeAuthSessionFromUrl(url: string): Promise<AuthCallbackResult> {
+  const params = extractAuthParamsFromUrl(url);
+  const hasAuthParam = Boolean(
+    params.code ||
+    params.access_token ||
+    params.refresh_token ||
+    params.error ||
+    params.error_description,
+  );
+  const isAuthPath = url.includes('auth/callback') || url.includes('auth/reset-password');
+
+  if (!hasAuthParam && !isAuthPath) {
+    return { handled: false, type: 'unknown', sessionEstablished: false };
+  }
+
+  if (params.error || params.error_description) {
+    throw new Error(params.error_description || params.error || 'Authentication failed');
+  }
+
+  const supabase = getSupabaseClient();
+  const type = normalizeCallbackType(params.type, Boolean(params.code));
+
+  if (params.code) {
+    const { data, error } = await supabase.auth.exchangeCodeForSession(params.code);
+    if (error) {
+      throw error;
+    }
+    return {
+      handled: true,
+      type,
+      sessionEstablished: Boolean(data.session),
+    };
+  }
+
+  if (params.access_token && params.refresh_token) {
+    const { data, error } = await supabase.auth.setSession({
+      access_token: params.access_token,
+      refresh_token: params.refresh_token,
+    });
+    if (error) {
+      throw error;
+    }
+    return {
+      handled: true,
+      type: type === 'unknown' ? 'oauth' : type,
+      sessionEstablished: Boolean(data.session),
+    };
+  }
+
+  return { handled: true, type, sessionEstablished: false };
+}
+
 export async function signUpWithEmail(email: string, password: string) {
   const supabase = getSupabaseClient();
+  const emailRedirectTo = getAuthRedirectUrl();
   const { data, error } = await supabase.auth.signUp({
     email: email.trim().toLowerCase(),
     password,
+    options: {
+      emailRedirectTo,
+    },
   });
   if (error) {
     throw error;
@@ -42,6 +162,45 @@ export async function signInWithEmail(email: string, password: string) {
     throw error;
   }
   return data;
+}
+
+/**
+ * Initiates Supabase Google OAuth in an Expo WebBrowser session and establishes
+ * the local Supabase session from the `eggmanager://auth/callback` redirect.
+ */
+export async function signInWithGoogle(): Promise<GoogleSignInResult> {
+  const supabase = getSupabaseClient();
+  const redirectTo = getAuthRedirectUrl();
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: true,
+    },
+  });
+
+  if (error) {
+    throw error;
+  }
+  if (!data?.url) {
+    throw new Error('Unable to start Google sign-in.');
+  }
+
+  const browserResult = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+  if (browserResult.type === 'cancel' || browserResult.type === 'dismiss') {
+    return { status: 'cancelled' };
+  }
+  if (browserResult.type !== 'success' || !browserResult.url) {
+    throw new Error('Google sign-in did not complete.');
+  }
+
+  const callback = await completeAuthSessionFromUrl(browserResult.url);
+  if (!callback.sessionEstablished) {
+    throw new Error('Google sign-in did not return an active session.');
+  }
+
+  return { status: 'success' };
 }
 
 /**

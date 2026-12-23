@@ -10,23 +10,32 @@ import {
 } from '@/components';
 import { useApp } from '@/context/AppContext';
 import { useI18n } from '@/i18n';
-import { requestPasswordReset, signInWithEmail, signUpWithEmail } from '@/services';
-import { spacing } from '@/theme';
+import {
+  requestPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+  signUpWithEmail,
+} from '@/services';
+import { colors, spacing } from '@/theme';
 
 type AuthMode = 'sign_in' | 'sign_up' | 'forgot';
 
 export function AuthScreen() {
   const { t } = useI18n();
-  const { refreshSession } = useApp();
+  const { refreshSession, authNotice, clearAuthNotice } = useApp();
 
   const [mode, setMode] = useState<AuthMode>('sign_in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const displayedFeedback = feedback ?? authNotice?.text ?? null;
 
   const handleSubmit = async () => {
     setFeedback(null);
+    clearAuthNotice();
     if (!email.trim()) {
       setFeedback(t.common.required);
       return;
@@ -41,22 +50,47 @@ export function AuthScreen() {
       }
 
       if (password.length < 8) {
-        setFeedback('Password must be at least 8 characters');
+        setFeedback(t.auth.passwordMinLength);
         return;
       }
 
       if (mode === 'sign_in') {
         await signInWithEmail(email, password);
+        await refreshSession();
       } else {
-        await signUpWithEmail(email, password);
+        const result = await signUpWithEmail(email, password);
+        if (result.session) {
+          await refreshSession();
+        } else {
+          setFeedback(t.auth.confirmationSentMessage);
+        }
       }
-      await refreshSession();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Authentication failed');
+      setFeedback(err instanceof Error ? err.message : t.auth.authFailed);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleGoogleSignIn = async () => {
+    setFeedback(null);
+    clearAuthNotice();
+    setGoogleSubmitting(true);
+    try {
+      const result = await signInWithGoogle();
+      if (result.status === 'cancelled') {
+        setFeedback(t.auth.googleCancelled);
+        return;
+      }
+      await refreshSession();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.auth.authFailed);
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
+  const busy = submitting || googleSubmitting;
 
   const title =
     mode === 'sign_in'
@@ -96,9 +130,9 @@ export function AuthScreen() {
           />
         ) : null}
 
-        {feedback ? (
-          <MonoText variant="caption" tone="primary" style={styles.feedback}>
-            {feedback}
+        {displayedFeedback ? (
+          <MonoText testID="auth-feedback" variant="caption" tone="primary" style={styles.feedback}>
+            {displayedFeedback}
           </MonoText>
         ) : null}
 
@@ -112,24 +146,49 @@ export function AuthScreen() {
                 : t.auth.sendResetButton
           }
           loading={submitting}
+          disabled={busy}
           onPress={() => void handleSubmit()}
         />
+
+        {mode !== 'forgot' ? (
+          <>
+            <View style={styles.dividerRow}>
+              <View style={styles.dividerLine} />
+              <MonoText variant="caption" tone="muted">
+                {t.auth.orDivider}
+              </MonoText>
+              <View style={styles.dividerLine} />
+            </View>
+            <MonoButton
+              testID="auth-google-btn"
+              label={t.auth.continueWithGoogle}
+              variant="secondary"
+              loading={googleSubmitting}
+              disabled={busy}
+              onPress={() => void handleGoogleSignIn()}
+            />
+          </>
+        ) : null}
 
         {mode === 'sign_in' ? (
           <>
             <MonoButton
               label={t.auth.forgotPasswordLink}
               variant="ghost"
+              disabled={busy}
               onPress={() => {
                 setFeedback(null);
+                clearAuthNotice();
                 setMode('forgot');
               }}
             />
             <MonoButton
               label={t.auth.switchToSignUp}
-              variant="secondary"
+              variant="ghost"
+              disabled={busy}
               onPress={() => {
                 setFeedback(null);
+                clearAuthNotice();
                 setMode('sign_up');
               }}
             />
@@ -137,9 +196,11 @@ export function AuthScreen() {
         ) : (
           <MonoButton
             label={t.auth.switchToSignIn}
-            variant="secondary"
+            variant="ghost"
+            disabled={busy}
             onPress={() => {
               setFeedback(null);
+              clearAuthNotice();
               setMode('sign_in');
             }}
           />
@@ -159,5 +220,16 @@ const styles = StyleSheet.create({
   },
   feedback: {
     fontWeight: '600',
+  },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginVertical: spacing.xs,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: colors.border,
   },
 });

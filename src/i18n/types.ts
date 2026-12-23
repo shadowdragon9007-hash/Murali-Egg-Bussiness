@@ -71,6 +71,12 @@ export interface TranslationDictionary {
     readonly forgotPasswordLink: string;
     readonly sendResetButton: string;
     readonly resetSentMessage: string;
+    readonly confirmationSentMessage: string;
+    readonly continueWithGoogle: string;
+    readonly googleCancelled: string;
+    readonly orDivider: string;
+    readonly passwordMinLength: string;
+    readonly authFailed: string;
     readonly switchToSignUp: string;
     readonly switchToSignIn: string;
     readonly workspaceSetupTitle: string;
@@ -119,6 +125,17 @@ export interface TranslationDictionary {
     readonly recordPayment: string;
     readonly salesHistory: string;
     readonly paymentsHistory: string;
+    readonly archivedSection: string;
+    readonly archivedBadge: string;
+    readonly archiveCustomer: string;
+    readonly restoreCustomer: string;
+    readonly deletePermanently: string;
+    readonly archiveConfirmTitle: string;
+    readonly archiveConfirmMsg: string;
+    readonly deleteConfirmTitle: string;
+    readonly deleteConfirmMsg: string;
+    readonly cannotDeleteWithRecords: string;
+    readonly archivedNoNewSale: string;
   };
   readonly traders: {
     readonly title: string;
@@ -186,6 +203,12 @@ export interface TranslationDictionary {
     readonly saveAdjustment: string;
     readonly movementsHistory: string;
     readonly auditLogsTitle: string;
+    readonly dataManagementTitle: string;
+    readonly resetTestDataButton: string;
+    readonly resetOwnerOnly: string;
+    readonly resetWarning: string;
+    readonly resetTypeLabel: string;
+    readonly resetSuccess: string;
   };
   readonly reports: {
     readonly title: string;

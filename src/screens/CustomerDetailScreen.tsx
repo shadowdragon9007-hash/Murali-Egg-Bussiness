@@ -14,12 +14,17 @@ import { useApp } from '@/context/AppContext';
 import { formatEggQuantity, formatPaiseToInr, getTodayIstDate } from '@/domain';
 import { useI18n } from '@/i18n';
 import {
+  archiveCustomer,
+  deleteCustomerIfUnused,
   getCustomerDetail,
+  getCustomerReferenceCounts,
+  restoreCustomer,
   setCustomerOpeningBalance,
   updateCustomer,
   voidFinancialRecord,
   type CustomerBalanceRow,
   type CustomerProfileRow,
+  type CustomerReferenceCounts,
   type CustomerType,
   type OpeningBalanceRow,
   type PartyPaymentRow,
@@ -59,6 +64,14 @@ export function CustomerDetailScreen({
   const [sales, setSales] = useState<SaleListItem[]>([]);
   const [payments, setPayments] = useState<PartyPaymentRow[]>([]);
   const [isProvisional, setIsProvisional] = useState(false);
+  const [refCounts, setRefCounts] = useState<CustomerReferenceCounts>({
+    salesCount: 0,
+    paymentsCount: 0,
+    openingsCount: 0,
+    totalCount: 0,
+  });
+  const [manageConfirm, setManageConfirm] = useState<'archive' | 'delete' | null>(null);
+  const [manageError, setManageError] = useState<string | null>(null);
 
   // Edit profile modal
   const [editVisible, setEditVisible] = useState(false);
@@ -85,7 +98,10 @@ export function CustomerDetailScreen({
   useEffect(() => {
     if (!db || !actor) return;
     let active = true;
-    void getCustomerDetail(db, actor.businessId, customerId).then((res) => {
+    void Promise.all([
+      getCustomerDetail(db, actor.businessId, customerId),
+      getCustomerReferenceCounts(db, actor.businessId, customerId),
+    ]).then(([res, refs]) => {
       if (!active) return;
       setProfile(res.profile);
       setBalance(res.balance);
@@ -93,6 +109,7 @@ export function CustomerDetailScreen({
       setSales(res.sales);
       setPayments(res.payments);
       setIsProvisional(res.isProvisional);
+      setRefCounts(refs);
       if (res.profile) {
         setEditName(res.profile.name);
         setEditType(res.profile.customer_type);
@@ -113,10 +130,41 @@ export function CustomerDetailScreen({
       customerType: editType,
       phone: editPhone,
       address: editAddress,
+      isActive: profile.is_active === 1,
     });
     setEditVisible(false);
     bumpDataVersion();
     void syncNow();
+  };
+
+  const handleRestore = async () => {
+    if (!db || !actor || !profile) return;
+    setManageError(null);
+    await restoreCustomer(db, actor, profile.id);
+    bumpDataVersion();
+    void syncNow();
+  };
+
+  const handleConfirmManage = async () => {
+    if (!db || !actor || !profile || !manageConfirm) return;
+    setManageError(null);
+    try {
+      if (manageConfirm === 'archive') {
+        await archiveCustomer(db, actor, profile.id);
+        setManageConfirm(null);
+        bumpDataVersion();
+        void syncNow();
+      } else {
+        await deleteCustomerIfUnused(db, actor, profile.id);
+        setManageConfirm(null);
+        bumpDataVersion();
+        void syncNow();
+        onBack();
+      }
+    } catch (err) {
+      setManageError(err instanceof Error ? err.message : 'Action failed');
+      setManageConfirm(null);
+    }
   };
 
   const handleSaveOpening = async () => {
@@ -185,6 +233,9 @@ export function CustomerDetailScreen({
           {t.customers.types[profile.customer_type]}
           {profile.phone ? ` · ${profile.phone}` : ''}
         </MonoText>
+        {profile.is_active === 0 ? (
+          <StatusPill label={t.customers.archivedBadge} variant="solid" />
+        ) : null}
         {isProvisional ? <StatusPill label={t.common.provisionalBadge} variant="outlined" /> : null}
       </View>
 
@@ -212,6 +263,7 @@ export function CustomerDetailScreen({
         <MonoButton
           testID="cust-detail-new-sale-btn"
           label={t.home.newSale}
+          disabled={profile.is_active === 0}
           onPress={() => onOpenNewSale(customerId)}
           style={styles.halfBtn}
         />
@@ -223,6 +275,53 @@ export function CustomerDetailScreen({
           style={styles.halfBtn}
         />
       </View>
+
+      {profile.is_active === 0 ? (
+        <MonoText variant="caption" tone="secondary">
+          {t.customers.archivedNoNewSale}
+        </MonoText>
+      ) : null}
+
+      <Card variant="subtle">
+        <View style={styles.actionRow}>
+          {profile.is_active === 1 ? (
+            <MonoButton
+              testID="archive-customer-btn"
+              label={t.customers.archiveCustomer}
+              variant="secondary"
+              onPress={() => setManageConfirm('archive')}
+              style={styles.halfBtn}
+            />
+          ) : (
+            <MonoButton
+              testID="restore-customer-btn"
+              label={t.customers.restoreCustomer}
+              variant="secondary"
+              onPress={() => void handleRestore()}
+              style={styles.halfBtn}
+            />
+          )}
+          {refCounts.totalCount === 0 ? (
+            <MonoButton
+              testID="delete-customer-btn"
+              label={t.customers.deletePermanently}
+              variant="ghost"
+              onPress={() => setManageConfirm('delete')}
+              style={styles.halfBtn}
+            />
+          ) : null}
+        </View>
+        {refCounts.totalCount > 0 ? (
+          <MonoText variant="micro" tone="muted">
+            {t.customers.cannotDeleteWithRecords}
+          </MonoText>
+        ) : null}
+        {manageError ? (
+          <MonoText variant="caption" tone="primary">
+            {manageError}
+          </MonoText>
+        ) : null}
+      </Card>
 
       <Card>
         <View style={styles.rowBetween}>
@@ -441,6 +540,20 @@ export function CustomerDetailScreen({
           placeholder={t.common.voidReasonPlaceholder}
         />
       </ConfirmSheet>
+
+      <ConfirmSheet
+        visible={manageConfirm !== null}
+        title={
+          manageConfirm === 'archive'
+            ? t.customers.archiveConfirmTitle
+            : t.customers.deleteConfirmTitle
+        }
+        message={
+          manageConfirm === 'archive' ? t.customers.archiveConfirmMsg : t.customers.deleteConfirmMsg
+        }
+        onCancel={() => setManageConfirm(null)}
+        onConfirm={() => void handleConfirmManage()}
+      />
     </ScreenContainer>
   );
 }

@@ -72,6 +72,13 @@ export const en: TranslationDictionary = {
     forgotPasswordLink: 'Forgot Password?',
     sendResetButton: 'Send Recovery Email',
     resetSentMessage: 'Password reset link sent to your email.',
+    confirmationSentMessage:
+      'Confirmation link sent to your email. Open the link on this phone to activate your account.',
+    continueWithGoogle: 'Continue with Google',
+    googleCancelled: 'Google sign-in was cancelled.',
+    orDivider: 'OR',
+    passwordMinLength: 'Password must be at least 8 characters',
+    authFailed: 'Authentication failed',
     switchToSignUp: 'New user? Create an account',
     switchToSignIn: 'Already have an account? Sign In',
     workspaceSetupTitle: 'Business Setup',
@@ -120,6 +127,20 @@ export const en: TranslationDictionary = {
     recordPayment: 'Record Payment',
     salesHistory: 'Sales History',
     paymentsHistory: 'Payment History',
+    archivedSection: 'Archived Customers',
+    archivedBadge: 'ARCHIVED',
+    archiveCustomer: 'Archive Customer',
+    restoreCustomer: 'Restore',
+    deletePermanently: 'Delete Permanently',
+    archiveConfirmTitle: 'Archive Customer?',
+    archiveConfirmMsg:
+      'This customer will be hidden from active lists and blocked from new sales. All sales, payments, and balances will be preserved.',
+    deleteConfirmTitle: 'Delete Customer Permanently?',
+    deleteConfirmMsg:
+      'This unused customer has no sales, payments, or opening balances and will be permanently deleted.',
+    cannotDeleteWithRecords:
+      'Cannot delete: this customer has sales, payments, or opening balances. Archive instead.',
+    archivedNoNewSale: 'Archived customers cannot receive new sales. Restore the customer first.',
   },
   traders: {
     title: 'Namakkal Traders',
@@ -187,6 +208,13 @@ export const en: TranslationDictionary = {
     saveAdjustment: 'Save Stock Adjustment',
     movementsHistory: 'Stock Movements',
     auditLogsTitle: 'Audit History',
+    dataManagementTitle: 'Settings · Data Management (Testing Only)',
+    resetTestDataButton: 'Reset All Test Data',
+    resetOwnerOnly: 'Only an active business owner can reset test data.',
+    resetWarning:
+      'PERMANENT DELETION (TESTING ONLY): All customers, traders, sales, purchases, payments, opening balances, stock openings, adjustments, and audit logs will be permanently deleted. Login accounts, business setup, and language settings are preserved.',
+    resetTypeLabel: 'Type DELETE ALL TEST DATA to confirm',
+    resetSuccess: 'All test data has been reset.',
   },
   reports: {
     title: 'Reports',
