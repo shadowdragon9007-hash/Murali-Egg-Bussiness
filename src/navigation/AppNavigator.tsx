@@ -15,6 +15,7 @@ import { SaleEntryScreen } from '@/screens/SaleEntryScreen';
 import { SalesTabScreen } from '@/screens/SalesTabScreen';
 import { StockMoreScreen } from '@/screens/StockMoreScreen';
 import { TraderDetailScreen } from '@/screens/TraderDetailScreen';
+import { UsernameSetupScreen } from '@/screens/UsernameSetupScreen';
 import { WorkspaceSetupScreen } from '@/screens/WorkspaceSetupScreen';
 import { SyncProvider } from '@/sync';
 import { colors, spacing } from '@/theme';
@@ -35,7 +36,7 @@ type Route =
 
 export function AppNavigator({ disableAutoSync = false }: { readonly disableAutoSync?: boolean }) {
   const { t } = useI18n();
-  const { db, loading, authenticated, actor } = useApp();
+  const { db, loading, authenticated, actor, needsUsernameSetup, handleDeviceRevoked } = useApp();
   const [routeStack, setRouteStack] = useState<Route[]>([{ kind: 'tab', tab: 'home' }]);
 
   const currentRoute = routeStack[routeStack.length - 1] ?? { kind: 'tab', tab: 'home' };
@@ -79,6 +80,10 @@ export function AppNavigator({ disableAutoSync = false }: { readonly disableAuto
     return <WorkspaceSetupScreen />;
   }
 
+  if (needsUsernameSetup) {
+    return <UsernameSetupScreen />;
+  }
+
   const activeTab: MainTab = currentRoute.kind === 'tab' ? currentRoute.tab : 'home';
 
   return (
@@ -87,6 +92,9 @@ export function AppNavigator({ disableAutoSync = false }: { readonly disableAuto
       deviceId={actor.deviceId}
       injectedDb={db ?? undefined}
       disableAutoSync={disableAutoSync}
+      onDeviceRevoked={() => {
+        void handleDeviceRevoked();
+      }}
     >
       <View style={styles.root}>
         <View style={styles.screenArea}>

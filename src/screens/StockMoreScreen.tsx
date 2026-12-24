@@ -49,7 +49,8 @@ function parseNonNegInt(text: string): number {
 
 export function StockMoreScreen() {
   const { language, t } = useI18n();
-  const { db, actor, dataVersion, bumpDataVersion, signOut } = useApp();
+  const { db, actor, businessName, username, dataVersion, bumpDataVersion, saveUsername, signOut } =
+    useApp();
   const { syncNow } = useSync();
 
   const [stock, setStock] = useState<ProvisionalStockSummary | null>(null);
@@ -91,6 +92,12 @@ export function StockMoreScreen() {
   const [resetFeedback, setResetFeedback] = useState<string | null>(null);
   const [signOutConfirmVisible, setSignOutConfirmVisible] = useState(false);
   const [pendingBeforeSignOut, setPendingBeforeSignOut] = useState(0);
+
+  // Business Username update
+  const [editUsername, setEditUsername] = useState<string | null>(null);
+  const [usernameSaving, setUsernameSaving] = useState(false);
+  const [usernameFeedback, setUsernameFeedback] = useState<string | null>(null);
+  const displayedUsername = editUsername ?? username ?? '';
 
   useEffect(() => {
     if (!db || !actor) return;
@@ -286,6 +293,49 @@ export function StockMoreScreen() {
           </MonoText>
         </Card>
       ))}
+
+      <Card variant="subtle">
+        <MonoText variant="heading">{t.usernameSetup.changeUsernameTitle}</MonoText>
+        <MonoText variant="caption" tone="secondary">
+          {businessName || t.appName}
+        </MonoText>
+        <TextInputField
+          testID="settings-username-input"
+          label={t.usernameSetup.label}
+          value={displayedUsername}
+          onChangeText={setEditUsername}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder={t.usernameSetup.placeholder}
+        />
+        {usernameFeedback ? (
+          <MonoText testID="settings-username-feedback" variant="caption" tone="primary">
+            {usernameFeedback}
+          </MonoText>
+        ) : null}
+        <MonoButton
+          testID="settings-username-save-btn"
+          label={t.usernameSetup.changeUsernameButton}
+          variant="secondary"
+          loading={usernameSaving}
+          disabled={usernameSaving || !displayedUsername.trim()}
+          onPress={() => {
+            void (async () => {
+              setUsernameFeedback(null);
+              setUsernameSaving(true);
+              try {
+                await saveUsername(displayedUsername.trim());
+                setEditUsername(null);
+                setUsernameFeedback(t.usernameSetup.usernameSaved);
+              } catch (err) {
+                setUsernameFeedback(err instanceof Error ? err.message : t.auth.authFailed);
+              } finally {
+                setUsernameSaving(false);
+              }
+            })();
+          }}
+        />
+      </Card>
 
       <Card variant="subtle">
         <MonoText variant="heading">{t.stock.dataManagementTitle}</MonoText>

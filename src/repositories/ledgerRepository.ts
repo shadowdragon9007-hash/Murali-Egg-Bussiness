@@ -122,6 +122,7 @@ export async function upsertLocalWorkspaceContext(
       readonly id: string;
       readonly name: string;
       readonly name_ta: string | null;
+      readonly username?: string | null;
       readonly eggs_per_plate?: number;
       readonly currency_code?: string;
       readonly timezone?: string;
@@ -146,13 +147,17 @@ export async function upsertLocalWorkspaceContext(
   const nowIso = new Date().toISOString();
   await db.withTransactionAsync(async () => {
     await db.runAsync(
-      `INSERT INTO businesses (id, name, name_ta, eggs_per_plate, currency_code, timezone, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_ta = excluded.name_ta;`,
+      `INSERT INTO businesses (id, name, name_ta, username, eggs_per_plate, currency_code, timezone, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         name_ta = excluded.name_ta,
+         username = COALESCE(excluded.username, businesses.username);`,
       [
         params.business.id,
         params.business.name,
         params.business.name_ta,
+        params.business.username ?? null,
         params.business.eggs_per_plate ?? 30,
         params.business.currency_code ?? 'INR',
         params.business.timezone ?? 'Asia/Kolkata',
@@ -198,6 +203,18 @@ export async function upsertLocalWorkspaceContext(
       ],
     );
   });
+}
+
+export async function updateLocalBusinessProfile(
+  db: SqliteDriver,
+  businessId: string,
+  params: { readonly username: string | null; readonly name: string },
+): Promise<void> {
+  await db.runAsync(`UPDATE businesses SET username = ?, name = ? WHERE id = ?;`, [
+    params.username,
+    params.name,
+    businessId,
+  ]);
 }
 
 // ============================================================================

@@ -438,7 +438,7 @@ describe('One-Email = One-Business Local SQLite & Device Isolation', () => {
       `);
 
       await initializeLocalDatabase(driver);
-      expect(await getSyncStateValue(driver, 'schema_version')).toBe('3');
+      expect(Number(await getSyncStateValue(driver, 'schema_version'))).toBeGreaterThanOrEqual(3);
       const rows = await listOutboxOperations(driver, 'biz-v2');
       expect(rows).toHaveLength(1);
       expect(rows[0]?.business_id).toBe('biz-v2');

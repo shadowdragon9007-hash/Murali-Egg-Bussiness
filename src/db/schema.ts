@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
   name_ta TEXT NULL,
+  username TEXT NULL,
   eggs_per_plate INTEGER NOT NULL DEFAULT 30 CHECK (eggs_per_plate = 30),
   currency_code TEXT NOT NULL DEFAULT 'INR' CHECK (currency_code = 'INR'),
   timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',

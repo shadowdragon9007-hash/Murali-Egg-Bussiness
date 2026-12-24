@@ -11,7 +11,9 @@ import {
 import { useApp } from '@/context/AppContext';
 import { useI18n } from '@/i18n';
 import {
+  EMAIL_VERIFICATION_REQUIRED_MESSAGE,
   requestPasswordReset,
+  resendConfirmationEmail,
   signInWithEmail,
   signInWithGoogle,
   signUpWithEmail,
@@ -27,14 +29,18 @@ export function AuthScreen() {
   const [mode, setMode] = useState<AuthMode>('sign_in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [showResendConfirmation, setShowResendConfirmation] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const displayedFeedback = feedback ?? authNotice?.text ?? null;
 
   const handleSubmit = async () => {
     setFeedback(null);
+    setShowResendConfirmation(false);
     clearAuthNotice();
     if (!email.trim()) {
       setFeedback(t.common.required);
@@ -54,6 +60,11 @@ export function AuthScreen() {
         return;
       }
 
+      if (mode === 'sign_up' && password !== confirmPassword) {
+        setFeedback(t.auth.passwordsDoNotMatch);
+        return;
+      }
+
       if (mode === 'sign_in') {
         await signInWithEmail(email, password);
         await refreshSession();
@@ -62,18 +73,47 @@ export function AuthScreen() {
         if (result.session) {
           await refreshSession();
         } else {
+          setShowResendConfirmation(true);
           setFeedback(t.auth.confirmationSentMessage);
         }
       }
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : t.auth.authFailed);
+      const msg = err instanceof Error ? err.message : t.auth.authFailed;
+      const lower = msg.toLowerCase();
+      if (
+        msg === EMAIL_VERIFICATION_REQUIRED_MESSAGE ||
+        lower.includes('email not confirmed') ||
+        lower.includes('verify your email')
+      ) {
+        setShowResendConfirmation(true);
+        setFeedback(t.auth.verifyEmailRequired);
+      } else {
+        setFeedback(msg);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleResendConfirmation = async () => {
+    if (!email.trim()) {
+      setFeedback(t.common.required);
+      return;
+    }
+    setResending(true);
+    try {
+      await resendConfirmationEmail(email);
+      setFeedback(t.auth.confirmationResentMessage);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.auth.authFailed);
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setFeedback(null);
+    setShowResendConfirmation(false);
     clearAuthNotice();
     setGoogleSubmitting(true);
     try {
@@ -90,7 +130,7 @@ export function AuthScreen() {
     }
   };
 
-  const busy = submitting || googleSubmitting;
+  const busy = submitting || googleSubmitting || resending;
 
   const title =
     mode === 'sign_in'
@@ -130,10 +170,32 @@ export function AuthScreen() {
           />
         ) : null}
 
+        {mode === 'sign_up' ? (
+          <TextInputField
+            testID="auth-confirm-password-input"
+            label={t.auth.confirmPasswordLabel}
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            secureTextEntry
+            placeholder="••••••••"
+          />
+        ) : null}
+
         {displayedFeedback ? (
           <MonoText testID="auth-feedback" variant="caption" tone="primary" style={styles.feedback}>
             {displayedFeedback}
           </MonoText>
+        ) : null}
+
+        {showResendConfirmation && mode !== 'forgot' ? (
+          <MonoButton
+            testID="auth-resend-confirmation-btn"
+            label={t.auth.resendConfirmationButton}
+            variant="secondary"
+            loading={resending}
+            disabled={busy}
+            onPress={() => void handleResendConfirmation()}
+          />
         ) : null}
 
         <MonoButton

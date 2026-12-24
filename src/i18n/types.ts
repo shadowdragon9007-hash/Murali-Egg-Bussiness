@@ -66,12 +66,19 @@ export interface TranslationDictionary {
     readonly forgotPasswordTitle: string;
     readonly emailLabel: string;
     readonly passwordLabel: string;
+    readonly confirmPasswordLabel: string;
+    readonly passwordsDoNotMatch: string;
+    readonly showPassword: string;
+    readonly hidePassword: string;
     readonly signInButton: string;
     readonly signUpButton: string;
     readonly forgotPasswordLink: string;
     readonly sendResetButton: string;
     readonly resetSentMessage: string;
     readonly confirmationSentMessage: string;
+    readonly verifyEmailRequired: string;
+    readonly resendConfirmationButton: string;
+    readonly confirmationResentMessage: string;
     readonly continueWithGoogle: string;
     readonly googleCancelled: string;
     readonly orDivider: string;
@@ -89,6 +96,22 @@ export interface TranslationDictionary {
     readonly signOutThisDevice: string;
     readonly signOutWarningTitle: string;
     readonly signOutUnsyncedWarning: string;
+  };
+  readonly usernameSetup: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly label: string;
+    readonly placeholder: string;
+    readonly hint: string;
+    readonly checking: string;
+    readonly available: string;
+    readonly taken: string;
+    readonly invalidFormat: string;
+    readonly headingPreviewLabel: string;
+    readonly saveButton: string;
+    readonly changeUsernameTitle: string;
+    readonly changeUsernameButton: string;
+    readonly usernameSaved: string;
   };
   readonly home: {
     readonly remainingStock: string;

@@ -103,8 +103,11 @@ export async function revokeBusinessDevice(params: {
   readonly reason: string;
 }): Promise<void> {
   const supabase = getSupabaseClient();
+  const { data: sessionData } = await supabase.auth.getSession();
+  const callingDeviceId = await getOrCreateDeviceId(sessionData.session?.user?.id);
   const { error } = await supabase.rpc('revoke_device', {
     p_business_id: params.businessId,
+    p_calling_device_id: callingDeviceId,
     p_target_device_id: params.targetDeviceId,
     p_reason: params.reason,
   });

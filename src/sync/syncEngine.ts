@@ -90,13 +90,17 @@ async function applyPulledChanges(
 
     for (const b of businesses) {
       await db.runAsync(
-        `INSERT INTO businesses (id, name, name_ta, eggs_per_plate, currency_code, timezone, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_ta = excluded.name_ta;`,
+        `INSERT INTO businesses (id, name, name_ta, username, eggs_per_plate, currency_code, timezone, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           name_ta = excluded.name_ta,
+           username = COALESCE(excluded.username, businesses.username);`,
         [
           String(b.id),
           String(b.name),
           (b.name_ta as string | null) ?? null,
+          (b.username as string | null) ?? null,
           Number(b.eggs_per_plate ?? 30),
           String(b.currency_code ?? 'INR'),
           String(b.timezone ?? 'Asia/Kolkata'),

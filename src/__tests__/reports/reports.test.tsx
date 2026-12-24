@@ -4,7 +4,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider } from '@/context/AppContext';
-import { shiftIstDate } from '@/domain';
+import { getTodayIstDate, shiftIstDate } from '@/domain';
 import { I18nProvider } from '@/i18n';
 import {
   buildCustomerPendingReportHtml,
@@ -237,7 +237,7 @@ describe('Phase 5 Daily Sales PDF & Pending Balance Reports', () => {
       unitPricePaise: 600,
       paymentReceivedPaise: 18000,
       paymentMethod: 'cash',
-      saleDate: '2026-12-23',
+      saleDate: getTodayIstDate(),
     });
 
     render(

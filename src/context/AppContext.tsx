@@ -10,8 +10,13 @@ import React, {
 import * as Linking from 'expo-linking';
 import { getLocalDatabase, type SqliteDriver } from '@/db';
 import { getSupabaseClient } from '@/lib/supabase';
-import { clearAllLocalBusinessData, type ActorContext } from '@/repositories';
 import {
+  clearAllLocalBusinessData,
+  updateLocalBusinessProfile,
+  type ActorContext,
+} from '@/repositories';
+import {
+  claimBusinessUsername,
   completeAuthSessionFromUrl,
   getCurrentPlatform,
   getOrCreateDeviceId,
@@ -30,12 +35,16 @@ interface AppContextValue {
   readonly authenticated: boolean;
   readonly actor: ActorContext | null;
   readonly businessName: string;
+  readonly username: string | null;
+  readonly needsUsernameSetup: boolean;
   readonly deviceRevoked: boolean;
   readonly dataVersion: number;
   readonly authNotice: AuthNotice | null;
   readonly clearAuthNotice: () => void;
   readonly bumpDataVersion: () => void;
   readonly refreshSession: () => Promise<void>;
+  readonly saveUsername: (username: string) => Promise<void>;
+  readonly handleDeviceRevoked: () => Promise<void>;
   readonly signOut: () => Promise<void>;
 }
 
@@ -46,22 +55,32 @@ export function AppProvider({
   injectedDb,
   initialActor,
   initialBusinessName,
+  initialUsername,
 }: {
   readonly children: React.ReactNode;
   readonly injectedDb?: SqliteDriver;
   readonly initialActor?: ActorContext | null;
   readonly initialBusinessName?: string;
+  readonly initialUsername?: string | null;
 }) {
   const [db, setDb] = useState<SqliteDriver | null>(injectedDb ?? null);
   const [loading, setLoading] = useState(injectedDb === undefined);
   const [authenticated, setAuthenticated] = useState(Boolean(initialActor));
   const [actor, setActor] = useState<ActorContext | null>(initialActor ?? null);
   const [businessName, setBusinessName] = useState(initialBusinessName ?? '');
+  const [username, setUsername] = useState<string | null>(
+    initialUsername !== undefined
+      ? initialUsername
+      : injectedDb !== undefined && initialActor
+        ? 'owner'
+        : null,
+  );
   const [deviceRevoked, setDeviceRevoked] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
   const dbRef = useRef<SqliteDriver | null>(injectedDb ?? null);
   const actorUserIdRef = useRef<string | null>(initialActor?.userId ?? null);
+  const revokingRef = useRef(false);
 
   useEffect(() => {
     dbRef.current = db;
@@ -79,13 +98,39 @@ export function AppProvider({
     setDataVersion((v) => v + 1);
   }, []);
 
-  const loadBusinessName = useCallback(async (driver: SqliteDriver, businessId: string) => {
-    const row = await driver.getFirstAsync<{ name: string }>(
-      `SELECT name FROM businesses WHERE id = ?;`,
+  const loadBusinessProfile = useCallback(async (driver: SqliteDriver, businessId: string) => {
+    const row = await driver.getFirstAsync<{ name: string; username: string | null }>(
+      `SELECT name, username FROM businesses WHERE id = ?;`,
       [businessId],
     );
     if (row?.name) {
       setBusinessName(row.name);
+    }
+    setUsername(row?.username ?? null);
+  }, []);
+
+  const handleDeviceRevoked = useCallback(async () => {
+    if (revokingRef.current) return;
+    revokingRef.current = true;
+    try {
+      const driver = dbRef.current ?? (await getLocalDatabase());
+      await clearAllLocalBusinessData(driver);
+      try {
+        await getSupabaseClient().auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore network errors during forced local sign-out
+      }
+      setAuthenticated(false);
+      setActor(null);
+      setBusinessName('');
+      setUsername(null);
+      setDeviceRevoked(true);
+      setAuthNotice({
+        tone: 'error',
+        text: 'This device was signed out because your account logged in on another device.',
+      });
+    } finally {
+      revokingRef.current = false;
     }
   }, []);
 
@@ -109,19 +154,50 @@ export function AppProvider({
     setActor(restored.actor);
     setDeviceRevoked(restored.deviceRevoked);
 
-    if (restored.actor) {
-      await loadBusinessName(driver, restored.actor.businessId);
+    if (restored.deviceRevoked) {
+      setBusinessName('');
+      setUsername(null);
+      setAuthNotice({
+        tone: 'error',
+        text: 'This device was signed out because your account logged in on another device.',
+      });
+    } else if (restored.actor) {
+      await loadBusinessProfile(driver, restored.actor.businessId);
     } else {
       setBusinessName('');
+      setUsername(null);
     }
     setDataVersion((v) => v + 1);
-  }, [db, loadBusinessName]);
+  }, [db, loadBusinessProfile]);
+
+  const saveUsername = useCallback(
+    async (nextUsername: string) => {
+      if (!actor) {
+        throw new Error('Active business session is required.');
+      }
+      const driver = db ?? (await getLocalDatabase());
+      const claimed = await claimBusinessUsername({
+        businessId: actor.businessId,
+        deviceId: actor.deviceId,
+        username: nextUsername,
+      });
+      await updateLocalBusinessProfile(driver, actor.businessId, {
+        username: claimed.username,
+        name: claimed.businessName,
+      });
+      setUsername(claimed.username);
+      setBusinessName(claimed.businessName);
+      setDataVersion((v) => v + 1);
+    },
+    [actor, db],
+  );
 
   const signOut = useCallback(async () => {
     await signOutCurrentDevice(actor?.businessId, db ?? undefined);
     setAuthenticated(false);
     setActor(null);
     setBusinessName('');
+    setUsername(null);
     setDeviceRevoked(false);
     setAuthNotice(null);
   }, [actor?.businessId, db]);
@@ -197,8 +273,11 @@ export function AppProvider({
             setAuthenticated(false);
             setActor(null);
             setBusinessName('');
-            setDeviceRevoked(false);
-            setAuthNotice(null);
+            setUsername(null);
+            if (!revokingRef.current) {
+              setDeviceRevoked(false);
+              setAuthNotice(null);
+            }
           }
         })();
         return;
@@ -218,6 +297,8 @@ export function AppProvider({
     };
   }, [handleIncomingAuthUrl, injectedDb, refreshSession]);
 
+  const needsUsernameSetup = Boolean(authenticated && actor && !username);
+
   const value = useMemo<AppContextValue>(
     () => ({
       db,
@@ -225,12 +306,16 @@ export function AppProvider({
       authenticated,
       actor,
       businessName,
+      username,
+      needsUsernameSetup,
       deviceRevoked,
       dataVersion,
       authNotice,
       clearAuthNotice,
       bumpDataVersion,
       refreshSession,
+      saveUsername,
+      handleDeviceRevoked,
       signOut,
     }),
     [
@@ -239,12 +324,16 @@ export function AppProvider({
       authenticated,
       actor,
       businessName,
+      username,
+      needsUsernameSetup,
       deviceRevoked,
       dataVersion,
       authNotice,
       clearAuthNotice,
       bumpDataVersion,
       refreshSession,
+      saveUsername,
+      handleDeviceRevoked,
       signOut,
     ],
   );

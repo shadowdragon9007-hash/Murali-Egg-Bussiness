@@ -5,7 +5,11 @@ import { getSupabaseClient } from '@/lib/supabase';
 import { clearAllLocalBusinessData } from '@/repositories';
 import { getCurrentPlatform, getOrCreateDeviceId, logDeviceActivity } from './device';
 
-export const AUTH_CALLBACK_PATH = '/auth/callback';
+export const AUTH_CALLBACK_PATH = 'auth/callback';
+
+export const EMAIL_VERIFICATION_REQUIRED_MESSAGE = 'Please verify your email before logging in.';
+
+const USERNAME_PATTERN = /^[a-z0-9_]+$/;
 
 export type MemberRole = 'owner' | 'staff';
 
@@ -102,7 +106,18 @@ export async function completeAuthSessionFromUrl(url: string): Promise<AuthCallb
   }
 
   if (params.error || params.error_description) {
-    throw new Error(params.error_description || params.error || 'Authentication failed');
+    const raw = (params.error_description || params.error || 'Authentication failed').trim();
+    const lower = raw.toLowerCase();
+    const code = (params.error_code ?? '').toLowerCase();
+    if (code === 'otp_expired' || lower.includes('expired')) {
+      throw new Error('Link expired. Please request a new confirmation email.');
+    }
+    if (lower.includes('already') || lower.includes('invalid') || code === 'access_denied') {
+      throw new Error(
+        'Verification link is invalid or has already been used. Please sign in or request a new confirmation email.',
+      );
+    }
+    throw new Error(raw);
   }
 
   const supabase = getSupabaseClient();
@@ -138,6 +153,26 @@ export async function completeAuthSessionFromUrl(url: string): Promise<AuthCallb
   return { handled: true, type, sessionEstablished: false };
 }
 
+export function isUnconfirmedEmailUser(
+  user: {
+    readonly email_confirmed_at?: string | null;
+    readonly confirmed_at?: string | null;
+    readonly app_metadata?: { readonly provider?: string };
+  } | null,
+): boolean {
+  if (!user) {
+    return false;
+  }
+  const provider = user.app_metadata?.provider;
+  if (provider && provider !== 'email') {
+    return false;
+  }
+  if (user.email_confirmed_at === undefined && user.confirmed_at === undefined && !provider) {
+    return false;
+  }
+  return !user.email_confirmed_at && !user.confirmed_at;
+}
+
 export async function signUpWithEmail(email: string, password: string) {
   const supabase = getSupabaseClient();
   const emailRedirectTo = getAuthRedirectUrl();
@@ -154,6 +189,21 @@ export async function signUpWithEmail(email: string, password: string) {
   return data;
 }
 
+export async function resendConfirmationEmail(email: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const emailRedirectTo = getAuthRedirectUrl();
+  const { error } = await supabase.auth.resend({
+    type: 'signup',
+    email: email.trim().toLowerCase(),
+    options: {
+      emailRedirectTo,
+    },
+  });
+  if (error) {
+    throw error;
+  }
+}
+
 export async function signInWithEmail(email: string, password: string) {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.auth.signInWithPassword({
@@ -161,7 +211,14 @@ export async function signInWithEmail(email: string, password: string) {
     password,
   });
   if (error) {
+    if (error.message.toLowerCase().includes('email not confirmed')) {
+      throw new Error(EMAIL_VERIFICATION_REQUIRED_MESSAGE);
+    }
     throw error;
+  }
+  if (isUnconfirmedEmailUser(data.user ?? null)) {
+    await supabase.auth.signOut({ scope: 'local' });
+    throw new Error(EMAIL_VERIFICATION_REQUIRED_MESSAGE);
   }
   return data;
 }
@@ -210,7 +267,7 @@ export async function signInWithGoogle(): Promise<GoogleSignInResult> {
  */
 export async function requestPasswordReset(email: string): Promise<void> {
   const supabase = getSupabaseClient();
-  const redirectTo = Linking.createURL('/auth/reset-password');
+  const redirectTo = Linking.createURL('auth/reset-password');
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
     redirectTo,
   });
@@ -349,5 +406,112 @@ export async function addBusinessMemberByEmail(params: {
   return {
     memberId: result.member_id,
     userId: result.user_id,
+  };
+}
+
+export interface UsernameValidationResult {
+  readonly valid: boolean;
+  readonly normalized: string;
+  readonly error: string | null;
+}
+
+export interface UsernameAvailabilityResult {
+  readonly available: boolean;
+  readonly normalized: string;
+  readonly suggestedHeading?: string;
+  readonly reason: string | null;
+}
+
+export interface ClaimUsernameResult {
+  readonly businessId: string;
+  readonly username: string;
+  readonly usernameNormalized: string;
+  readonly businessName: string;
+}
+
+export function formatEggBusinessHeading(username: string): string {
+  const cleaned = username.trim().replace(/_/g, ' ');
+  const titled = cleaned
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(' ');
+  return titled ? `${titled} Egg Center` : 'Egg Center';
+}
+
+export function validateUsernameFormat(username: string): UsernameValidationResult {
+  const normalized = username.trim().toLowerCase();
+  if (normalized.length < 3 || normalized.length > 24 || !USERNAME_PATTERN.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Username must be 3 to 24 characters using letters, numbers, or underscores.',
+    };
+  }
+  return {
+    valid: true,
+    normalized,
+    error: null,
+  };
+}
+
+export async function checkUsernameAvailability(
+  username: string,
+): Promise<UsernameAvailabilityResult> {
+  const validation = validateUsernameFormat(username);
+  if (!validation.valid) {
+    return {
+      available: false,
+      normalized: validation.normalized,
+      reason: 'INVALID_FORMAT',
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('check_username_available', {
+    p_username: username.trim(),
+  });
+  if (error) {
+    throw error;
+  }
+
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return {
+    available: Boolean(payload.available),
+    normalized: String(payload.normalized ?? validation.normalized),
+    suggestedHeading:
+      typeof payload.suggested_heading === 'string'
+        ? payload.suggested_heading
+        : formatEggBusinessHeading(username),
+    reason: typeof payload.reason === 'string' ? payload.reason : null,
+  };
+}
+
+export async function claimBusinessUsername(params: {
+  readonly businessId: string;
+  readonly deviceId: string;
+  readonly username: string;
+}): Promise<ClaimUsernameResult> {
+  const validation = validateUsernameFormat(params.username);
+  if (!validation.valid) {
+    throw new Error(validation.error ?? 'Invalid username.');
+  }
+
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('claim_business_username', {
+    p_business_id: params.businessId,
+    p_device_id: params.deviceId,
+    p_username: params.username.trim(),
+  });
+  if (error) {
+    throw error;
+  }
+
+  const payload = data as Record<string, unknown>;
+  return {
+    businessId: String(payload.business_id),
+    username: String(payload.username),
+    usernameNormalized: String(payload.username_normalized),
+    businessName: String(payload.business_name),
   };
 }

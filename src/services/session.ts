@@ -2,9 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSyncStateValue, setSyncStateValue, type SqliteDriver } from '@/db';
 import {
   clearAllLocalBusinessData,
+  updateLocalBusinessProfile,
   upsertLocalWorkspaceContext,
   type ActorContext,
 } from '@/repositories';
+import { EMAIL_VERIFICATION_REQUIRED_MESSAGE, isUnconfirmedEmailUser } from './auth';
 import { getOrCreateDeviceId } from './device';
 
 export interface RestoredSessionState {
@@ -40,6 +42,20 @@ export async function restoreAppSession(params: {
   }
 
   const user = sessionData.session.user;
+
+  if (isUnconfirmedEmailUser(user)) {
+    if (typeof params.supabase.auth.signOut === 'function') {
+      await params.supabase.auth.signOut({ scope: 'local' });
+    }
+    return {
+      authenticated: false,
+      actor: null,
+      deviceRevoked: false,
+      offlineReady: false,
+      errorMessage: EMAIL_VERIFICATION_REQUIRED_MESSAGE,
+    };
+  }
+
   const effectiveDeviceId = params.deviceId ?? (await getOrCreateDeviceId(user.id));
   const cachedUserId = await getSyncStateValue(params.db, 'active_user_id');
   let cachedBusinessId = await getSyncStateValue(params.db, 'active_business_id');
@@ -61,6 +77,19 @@ export async function restoreAppSession(params: {
   }
 
   const cachedRevoked = (await getSyncStateValue(params.db, 'device_revoked')) === '1';
+  if (cachedRevoked) {
+    await clearAllLocalBusinessData(params.db);
+    if (typeof params.supabase.auth.signOut === 'function') {
+      await params.supabase.auth.signOut({ scope: 'local' });
+    }
+    return {
+      authenticated: false,
+      actor: null,
+      deviceRevoked: true,
+      offlineReady: false,
+      errorMessage: 'Device has been revoked.',
+    };
+  }
 
   // Persist current account-scoped device_id & active_user_id in sync_state
   await setSyncStateValue(params.db, 'device_id', effectiveDeviceId);
@@ -82,8 +111,15 @@ export async function restoreAppSession(params: {
       const msg = ensureErr?.message ?? 'Failed to provision personal business';
       const lower = msg.toLowerCase();
       const isRevoked = lower.includes('revoked') || lower.includes('unregistered');
+      if (isRevoked) {
+        await clearAllLocalBusinessData(params.db);
+        await setSyncStateValue(params.db, 'device_revoked', '1');
+        if (typeof params.supabase.auth.signOut === 'function') {
+          await params.supabase.auth.signOut({ scope: 'local' });
+        }
+      }
       return {
-        authenticated: true,
+        authenticated: isRevoked ? false : true,
         actor: null,
         deviceRevoked: isRevoked,
         offlineReady: false,
@@ -99,6 +135,7 @@ export async function restoreAppSession(params: {
         id: businessId,
         name: String(p.business_name),
         name_ta: (p.business_name_ta as string | null) ?? null,
+        username: (p.username as string | null) ?? null,
         eggs_per_plate: Number(p.eggs_per_plate ?? 30),
         currency_code: String(p.currency_code ?? 'INR'),
         timezone: String(p.timezone ?? 'Asia/Kolkata'),
@@ -132,11 +169,11 @@ export async function restoreAppSession(params: {
   }
 
   // Cached workspace exists for THIS user: try online device refresh, gracefully fall back offline
-  let deviceRevoked = cachedRevoked;
+  let deviceRevoked: boolean = cachedRevoked;
   let errorMessage: string | null = null;
 
   try {
-    const { error: regErr } = await params.supabase.rpc('register_device', {
+    const { data: regData, error: regErr } = await params.supabase.rpc('register_device', {
       p_business_id: cachedBusinessId,
       p_device_id: effectiveDeviceId,
       p_device_name: params.deviceName,
@@ -149,11 +186,29 @@ export async function restoreAppSession(params: {
       const lower = regErr.message.toLowerCase();
       if (lower.includes('revoked') || lower.includes('unregistered')) {
         deviceRevoked = true;
+        await clearAllLocalBusinessData(params.db);
         await setSyncStateValue(params.db, 'device_revoked', '1');
+        if (typeof params.supabase.auth.signOut === 'function') {
+          await params.supabase.auth.signOut({ scope: 'local' });
+        }
+        return {
+          authenticated: false,
+          actor: null,
+          deviceRevoked: true,
+          offlineReady: false,
+          errorMessage,
+        };
       }
     } else {
       deviceRevoked = false;
       await setSyncStateValue(params.db, 'device_revoked', '0');
+      const regObj = (regData ?? {}) as Record<string, unknown>;
+      if (typeof regObj.business_name === 'string') {
+        await updateLocalBusinessProfile(params.db, cachedBusinessId, {
+          username: typeof regObj.username === 'string' ? regObj.username : null,
+          name: regObj.business_name,
+        });
+      }
     }
   } catch (err) {
     // Offline startup: preserve cached actor & unsynchronized local records

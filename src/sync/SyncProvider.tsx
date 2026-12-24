@@ -30,12 +30,14 @@ export function SyncProvider({
   deviceId,
   injectedDb,
   disableAutoSync = false,
+  onDeviceRevoked,
 }: {
   readonly children: React.ReactNode;
   readonly businessId: string | null;
   readonly deviceId: string | null;
   readonly injectedDb?: SqliteDriver;
   readonly disableAutoSync?: boolean;
+  readonly onDeviceRevoked?: () => void;
 }) {
   const [status, setStatus] = useState<SyncStatusCode>('IDLE');
   const [pendingCount, setPendingCount] = useState(0);
@@ -56,10 +58,11 @@ export function SyncProvider({
     setLastSyncedAt(syncedAt);
     if (revoked === '1') {
       setStatus('DEVICE_REVOKED');
+      onDeviceRevoked?.();
     } else if (count > 0) {
       setStatus('OFFLINE_PENDING');
     }
-  }, [businessId, injectedDb]);
+  }, [businessId, injectedDb, onDeviceRevoked]);
 
   const syncNow = useCallback(
     async (forceRetry = false): Promise<SyncRunResult | null> => {
@@ -92,9 +95,12 @@ export function SyncProvider({
       setPendingCount(result.remainingOutboxCount);
       setLastSyncedAt(result.lastSyncedAt);
       setLastError(result.errorMessage);
+      if (result.status === 'DEVICE_REVOKED') {
+        onDeviceRevoked?.();
+      }
       return result;
     },
-    [businessId, deviceId, disableAutoSync, injectedDb, refreshLocalMeta],
+    [businessId, deviceId, disableAutoSync, injectedDb, onDeviceRevoked, refreshLocalMeta],
   );
 
   useEffect(() => {

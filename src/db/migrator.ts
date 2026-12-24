@@ -1,7 +1,7 @@
 import { SQLITE_MIGRATION_001, SQLITE_PRAGMAS } from './schema';
 import type { SqliteDriver } from './types';
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 
 /**
  * Applies SQLite safety PRAGMAs (`foreign_keys = ON`, `WAL`, `busy_timeout`)
@@ -99,6 +99,21 @@ export async function initializeLocalDatabase(db: SqliteDriver): Promise<void> {
           ALTER TABLE sync_outbox_v3 RENAME TO sync_outbox;
           CREATE INDEX IF NOT EXISTS idx_outbox_pending ON sync_outbox(business_id, status, next_retry_at, local_seq);
         `);
+        await db.runAsync(
+          `INSERT INTO sync_state (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+          [String(CURRENT_SCHEMA_VERSION)],
+        );
+      });
+    }
+
+    if (currentVersion < 4) {
+      await db.withTransactionAsync(async () => {
+        const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(businesses);`);
+        const hasUsername = cols.some((c) => c.name === 'username');
+        if (!hasUsername) {
+          await db.execAsync(`ALTER TABLE businesses ADD COLUMN username TEXT NULL;`);
+        }
         await db.runAsync(
           `INSERT INTO sync_state (key, value) VALUES ('schema_version', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
