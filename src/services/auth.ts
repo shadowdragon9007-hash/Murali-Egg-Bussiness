@@ -3,7 +3,13 @@ import * as WebBrowser from 'expo-web-browser';
 import type { SqliteDriver } from '@/db';
 import { getSupabaseClient } from '@/lib/supabase';
 import { clearAllLocalBusinessData } from '@/repositories';
-import { getCurrentPlatform, getOrCreateDeviceId, logDeviceActivity } from './device';
+import {
+  clearDeviceId,
+  getCurrentPlatform,
+  getOrCreateDeviceId,
+  logDeviceActivity,
+  rotateDeviceId,
+} from './device';
 
 export const AUTH_CALLBACK_PATH = 'auth/callback';
 
@@ -128,6 +134,9 @@ export async function completeAuthSessionFromUrl(url: string): Promise<AuthCallb
     if (error) {
       throw error;
     }
+    if (data.session?.user?.id) {
+      await rotateDeviceId(data.session.user.id);
+    }
     return {
       handled: true,
       type,
@@ -142,6 +151,9 @@ export async function completeAuthSessionFromUrl(url: string): Promise<AuthCallb
     });
     if (error) {
       throw error;
+    }
+    if (data.session?.user?.id) {
+      await rotateDeviceId(data.session.user.id);
     }
     return {
       handled: true,
@@ -220,6 +232,9 @@ export async function signInWithEmail(email: string, password: string) {
     await supabase.auth.signOut({ scope: 'local' });
     throw new Error(EMAIL_VERIFICATION_REQUIRED_MESSAGE);
   }
+  if (data.user?.id) {
+    await rotateDeviceId(data.user.id);
+  }
   return data;
 }
 
@@ -295,6 +310,13 @@ export async function signOutCurrentDevice(
   activeBusinessId?: string,
   db?: SqliteDriver,
 ): Promise<void> {
+  const supabase = getSupabaseClient();
+  const sessionData =
+    typeof supabase.auth?.getSession === 'function'
+      ? (await supabase.auth.getSession()).data
+      : { session: null };
+  const userId = sessionData.session?.user?.id;
+
   if (activeBusinessId) {
     try {
       await logDeviceActivity({
@@ -305,11 +327,11 @@ export async function signOutCurrentDevice(
       // Do not block local sign-out if network is offline while signing out
     }
   }
-  const supabase = getSupabaseClient();
   const { error } = await supabase.auth.signOut({ scope: 'local' });
   if (error) {
     throw error;
   }
+  await clearDeviceId(userId);
   if (db) {
     await clearAllLocalBusinessData(db);
   }

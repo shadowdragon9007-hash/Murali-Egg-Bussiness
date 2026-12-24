@@ -17,6 +17,7 @@ import {
 } from '@/repositories';
 import {
   claimBusinessUsername,
+  clearDeviceId,
   completeAuthSessionFromUrl,
   getCurrentPlatform,
   getOrCreateDeviceId,
@@ -81,6 +82,8 @@ export function AppProvider({
   const dbRef = useRef<SqliteDriver | null>(injectedDb ?? null);
   const actorUserIdRef = useRef<string | null>(initialActor?.userId ?? null);
   const revokingRef = useRef(false);
+  const sessionEpochRef = useRef(0);
+  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     dbRef.current = db;
@@ -112,9 +115,11 @@ export function AppProvider({
   const handleDeviceRevoked = useCallback(async () => {
     if (revokingRef.current) return;
     revokingRef.current = true;
+    sessionEpochRef.current += 1;
     try {
       const driver = dbRef.current ?? (await getLocalDatabase());
       await clearAllLocalBusinessData(driver);
+      await clearDeviceId(actorUserIdRef.current ?? undefined);
       try {
         await getSupabaseClient().auth.signOut({ scope: 'local' });
       } catch {
@@ -135,39 +140,60 @@ export function AppProvider({
   }, []);
 
   const refreshSession = useCallback(async () => {
-    const driver = db ?? (await getLocalDatabase());
-    setDb(driver);
-
-    const supabase = getSupabaseClient();
-    const { data: sessionData } = await supabase.auth.getSession();
-    const userId = sessionData.session?.user?.id;
-    const deviceId = userId ? await getOrCreateDeviceId(userId) : undefined;
-    const restored = await restoreAppSession({
-      db: driver,
-      supabase,
-      deviceId,
-      deviceName: 'Mobile Device',
-      platform: getCurrentPlatform(),
-    });
-
-    setAuthenticated(restored.authenticated);
-    setActor(restored.actor);
-    setDeviceRevoked(restored.deviceRevoked);
-
-    if (restored.deviceRevoked) {
-      setBusinessName('');
-      setUsername(null);
-      setAuthNotice({
-        tone: 'error',
-        text: 'This device was signed out because your account logged in on another device.',
-      });
-    } else if (restored.actor) {
-      await loadBusinessProfile(driver, restored.actor.businessId);
-    } else {
-      setBusinessName('');
-      setUsername(null);
+    if (inFlightRefreshRef.current) {
+      await inFlightRefreshRef.current;
+      return;
     }
-    setDataVersion((v) => v + 1);
+
+    const myEpoch = sessionEpochRef.current;
+    const run = (async () => {
+      const driver = db ?? (await getLocalDatabase());
+      setDb(driver);
+
+      const supabase = getSupabaseClient();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user?.id;
+      const deviceId = userId ? await getOrCreateDeviceId(userId) : undefined;
+      const restored = await restoreAppSession({
+        db: driver,
+        supabase,
+        deviceId,
+        deviceName: 'Mobile Device',
+        platform: getCurrentPlatform(),
+      });
+
+      if (myEpoch !== sessionEpochRef.current) {
+        return;
+      }
+
+      setAuthenticated(restored.authenticated);
+      setActor(restored.actor);
+      setDeviceRevoked(restored.deviceRevoked);
+
+      if (restored.deviceRevoked) {
+        setBusinessName('');
+        setUsername(null);
+        setAuthNotice({
+          tone: 'error',
+          text: 'This device was signed out because your account logged in on another device.',
+        });
+      } else if (restored.actor) {
+        await loadBusinessProfile(driver, restored.actor.businessId);
+      } else {
+        setBusinessName('');
+        setUsername(null);
+      }
+      setDataVersion((v) => v + 1);
+    })();
+
+    inFlightRefreshRef.current = run;
+    try {
+      await run;
+    } finally {
+      if (inFlightRefreshRef.current === run) {
+        inFlightRefreshRef.current = null;
+      }
+    }
   }, [db, loadBusinessProfile]);
 
   const saveUsername = useCallback(
@@ -193,6 +219,7 @@ export function AppProvider({
   );
 
   const signOut = useCallback(async () => {
+    sessionEpochRef.current += 1;
     await signOutCurrentDevice(actor?.businessId, db ?? undefined);
     setAuthenticated(false);
     setActor(null);

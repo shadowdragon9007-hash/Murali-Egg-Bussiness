@@ -55,13 +55,37 @@ export async function getOrCreateDeviceId(userId?: string): Promise<string> {
   return created;
 }
 
+export async function clearDeviceId(userId?: string): Promise<void> {
+  const storageKey = userId ? `${DEVICE_ID_STORAGE_KEY}_${userId}` : DEVICE_ID_STORAGE_KEY;
+  if (Platform.OS === 'web') {
+    fallbackDeviceIds.delete(storageKey);
+    return;
+  }
+  await SecureStore.deleteItemAsync(storageKey);
+}
+
+export async function rotateDeviceId(userId?: string): Promise<string> {
+  const storageKey = userId ? `${DEVICE_ID_STORAGE_KEY}_${userId}` : DEVICE_ID_STORAGE_KEY;
+  const created = Crypto.randomUUID();
+  if (Platform.OS === 'web') {
+    fallbackDeviceIds.set(storageKey, created);
+    return created;
+  }
+  await SecureStore.setItemAsync(storageKey, created);
+  return created;
+}
+
 export async function registerCurrentDevice(params: {
   readonly businessId: string;
   readonly deviceName: string;
   readonly appVersion?: string;
 }): Promise<{ readonly deviceId: string; readonly status: string }> {
   const supabase = getSupabaseClient();
-  const deviceId = await getOrCreateDeviceId();
+  const sessionData =
+    typeof supabase.auth?.getSession === 'function'
+      ? (await supabase.auth.getSession()).data
+      : { session: null };
+  const deviceId = await getOrCreateDeviceId(sessionData.session?.user?.id);
 
   const { data, error } = await supabase.rpc('register_device', {
     p_business_id: params.businessId,
@@ -122,7 +146,11 @@ export async function logDeviceActivity(params: {
   readonly details?: Record<string, unknown>;
 }): Promise<void> {
   const supabase = getSupabaseClient();
-  const deviceId = await getOrCreateDeviceId();
+  const sessionData =
+    typeof supabase.auth?.getSession === 'function'
+      ? (await supabase.auth.getSession()).data
+      : { session: null };
+  const deviceId = await getOrCreateDeviceId(sessionData.session?.user?.id);
   const { error } = await supabase.rpc('log_device_activity', {
     p_business_id: params.businessId,
     p_device_id: deviceId,

@@ -7,7 +7,7 @@ import {
   type ActorContext,
 } from '@/repositories';
 import { EMAIL_VERIFICATION_REQUIRED_MESSAGE, isUnconfirmedEmailUser } from './auth';
-import { getOrCreateDeviceId } from './device';
+import { clearDeviceId, getOrCreateDeviceId } from './device';
 
 export interface RestoredSessionState {
   readonly authenticated: boolean;
@@ -79,6 +79,7 @@ export async function restoreAppSession(params: {
   const cachedRevoked = (await getSyncStateValue(params.db, 'device_revoked')) === '1';
   if (cachedRevoked) {
     await clearAllLocalBusinessData(params.db);
+    await clearDeviceId(user.id);
     if (typeof params.supabase.auth.signOut === 'function') {
       await params.supabase.auth.signOut({ scope: 'local' });
     }
@@ -113,6 +114,7 @@ export async function restoreAppSession(params: {
       const isRevoked = lower.includes('revoked') || lower.includes('unregistered');
       if (isRevoked) {
         await clearAllLocalBusinessData(params.db);
+        await clearDeviceId(user.id);
         await setSyncStateValue(params.db, 'device_revoked', '1');
         if (typeof params.supabase.auth.signOut === 'function') {
           await params.supabase.auth.signOut({ scope: 'local' });
@@ -187,6 +189,7 @@ export async function restoreAppSession(params: {
       if (lower.includes('revoked') || lower.includes('unregistered')) {
         deviceRevoked = true;
         await clearAllLocalBusinessData(params.db);
+        await clearDeviceId(user.id);
         await setSyncStateValue(params.db, 'device_revoked', '1');
         if (typeof params.supabase.auth.signOut === 'function') {
           await params.supabase.auth.signOut({ scope: 'local' });

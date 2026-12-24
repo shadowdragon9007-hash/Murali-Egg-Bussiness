@@ -12,9 +12,11 @@ import {
   completeAuthSessionFromUrl,
   formatEggBusinessHeading,
   getAuthRedirectUrl,
+  getOrCreateDeviceId,
   resendConfirmationEmail,
   restoreAppSession,
   signInWithEmail,
+  signOutCurrentDevice,
   signUpWithEmail,
 } from '@/services';
 import { createTestSqliteDriver } from '../helpers/sqlJsDriver';
@@ -32,6 +34,26 @@ const mockGetSession = jest.fn();
 const mockRpc = jest.fn();
 const mockExchangeCodeForSession = jest.fn();
 const mockSetSession = jest.fn();
+
+const mockSecureStoreMap = new Map<string, string>();
+let mockUuidSeq = 0;
+
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async (key: string) => mockSecureStoreMap.get(key) ?? null),
+  setItemAsync: jest.fn(async (key: string, val: string) => {
+    mockSecureStoreMap.set(key, val);
+  }),
+  deleteItemAsync: jest.fn(async (key: string) => {
+    mockSecureStoreMap.delete(key);
+  }),
+}));
+
+jest.mock('expo-crypto', () => ({
+  randomUUID: jest.fn(() => {
+    mockUuidSeq += 1;
+    return `99999999-9999-4999-8999-${String(mockUuidSeq).padStart(12, '0')}`;
+  }),
+}));
 
 jest.mock('expo-linking', () => ({
   createURL: jest.fn((path: string) => `eggmanager://${path.replace(/^\/+/, '')}`),
@@ -391,5 +413,54 @@ describe('Auth Verification, Password Eye Toggle, Username Setup & Single-Device
     expect(restartResult.deviceRevoked).toBe(true);
     expect(restartResult.authenticated).toBe(false);
     expect(restartResult.actor).toBeNull();
+  });
+
+  test('D-E. Active restart preserves deviceId; manual logout & re-login rotates deviceId so phone is not locked out', async () => {
+    const userId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+    const bizId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+    const { driver: db } = await createTestSqliteDriver();
+    await initializeLocalDatabase(db);
+
+    mockSignInWithPassword.mockResolvedValue({
+      data: {
+        user: {
+          id: userId,
+          email: 'relogin@example.com',
+          email_confirmed_at: '2026-12-24T00:00:00Z',
+          app_metadata: { provider: 'email' },
+        },
+        session: { user: { id: userId } },
+      },
+      error: null,
+    });
+    mockGetSession.mockResolvedValue({
+      data: {
+        session: {
+          user: {
+            id: userId,
+            email: 'relogin@example.com',
+            email_confirmed_at: '2026-12-24T00:00:00Z',
+            app_metadata: { provider: 'email' },
+          },
+        },
+      },
+      error: null,
+    });
+
+    // 1. Explicit login generates deviceId #1
+    await signInWithEmail('relogin@example.com', 'Password123!');
+    const deviceId1 = await getOrCreateDeviceId(userId);
+    expect(deviceId1).toBeTruthy();
+
+    // 2. App restart keeps the exact same deviceId #1
+    const sameDeviceIdOnRestart = await getOrCreateDeviceId(userId);
+    expect(sameDeviceIdOnRestart).toBe(deviceId1);
+
+    // 3. Manual logout clears deviceId, and re-login generates a fresh deviceId #2
+    await signOutCurrentDevice(bizId, db);
+    await signInWithEmail('relogin@example.com', 'Password123!');
+    const deviceId2 = await getOrCreateDeviceId(userId);
+    expect(deviceId2).toBeTruthy();
+    expect(deviceId2).not.toBe(deviceId1);
   });
 });
